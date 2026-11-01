@@ -202,17 +202,29 @@ const (
 	exitAttachEditor = 121
 )
 
-// attachScript attaches to the session on the host's tmux server. The host's
+// attachScript attaches to the session on the host's tmux server. The
+// host's manager pins each window to its preview's size, which leaves an
+// attaching client of another size its dotted overlay or a clipped right
+// edge, so the window follows the client while it is attached, as it does
+// for the host's own attach, and goes back to its pin after. The host's
 // in-session review and editor keys leave their request on that server and
 // detach, and the host's own manager would carry it out the next time one
 // of its attaches ends there, so the script takes it back and reports it in
 // its exit status instead.
 func attachScript(id string) string {
 	tmux := []string{"tmux", "-u", "-L", "agentmgr"}
-	attach := quoteWords(append(tmux, "attach-session", "-t", "am_"+id))
+	session, window := "am_"+id, "am_"+id+":^"
+	pin := quoteWords(append(tmux, "display-message", "-p", "-t", window, "#{window-size} #{window_width} #{window_height}"))
+	// "latest" needs tmux 3.1; "largest" sizes to the one attached client the same way.
+	follow := quoteWords(append(tmux, "set-window-option", "-t", window, "window-size", "latest")) + " 2>/dev/null || " +
+		quoteWords(append(tmux, "set-window-option", "-t", window, "window-size", "largest"))
+	attach := quoteWords(append(tmux, "attach-session", "-t", session))
+	repin := quoteWords(append(tmux, "resize-window", "-t", window)) + ` -x "$2" -y "$3"`
 	show := quoteWords(append(tmux, "show-options", "-gqv", "@am_request"))
 	unset := quoteWords(append(tmux, "set-option", "-gu", "@am_request"))
-	return attach + `; s=$?; r=$(` + show + ` 2>/dev/null); [ -n "$r" ] && ` + unset + ` 2>/dev/null; ` +
+	return `p=$(` + pin + `); ` + follow + `; ` + attach + `; s=$?; ` +
+		`case "$p" in "manual "*) set -- $p; ` + repin + `;; esac; ` +
+		`r=$(` + show + ` 2>/dev/null); [ -n "$r" ] && ` + unset + ` 2>/dev/null; ` +
 		`case "$r" in review) exit ` + strconv.Itoa(exitAttachReview) + `;; editor) exit ` + strconv.Itoa(exitAttachEditor) + `;; esac; exit $s`
 }
 
