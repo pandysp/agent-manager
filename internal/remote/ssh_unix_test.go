@@ -101,6 +101,7 @@ func TestAttachScriptTakesBackTheHostsRequest(t *testing.T) {
 	fake := "#!/bin/sh\n" +
 		"case \"$*\" in\n" +
 		"*attach-session*) exit \"$ATTACH_STATUS\";;\n" +
+		"*display-message*) echo 'latest 80 24';;\n" +
 		"*show-options*) printf '%s\\n' \"$REQUEST\";;\n" +
 		"*set-option*) touch \"$UNSET\";;\n" +
 		"esac\n"
@@ -133,4 +134,63 @@ func TestAttachScriptTakesBackTheHostsRequest(t *testing.T) {
 			t.Errorf("request %q: unset ran = %v", tc.request, err == nil)
 		}
 	}
+}
+
+// The host's manager pins each window to its preview's size. An attach over
+// SSH lets the window follow the client while it is attached, so tmux draws
+// no dotted overlay around it and clips nothing on its right, and puts the
+// pin back after, so the host's preview finds the window as it left it.
+func TestAttachScriptFitsTheWindowToTheClientAndRepinsIt(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	// A socket path past 104 bytes sends tmux to the default socket, and
+	// t.TempDir is too long on macOS.
+	dir, err := os.MkdirTemp("/tmp", "amra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMUX_TMPDIR", dir)
+	os.Unsetenv("TMUX")
+	tmux := func(socket string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux -L %s %v: %v: %s", socket, args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	t.Cleanup(func() {
+		exec.Command("tmux", "-L", "outer", "kill-server").Run()
+		exec.Command("tmux", "-L", "agentmgr", "kill-server").Run()
+		os.RemoveAll(dir)
+	})
+	tmux("agentmgr", "new-session", "-d", "-s", "am_ab12", "-x", "100", "-y", "30", "cat")
+	tmux("agentmgr", "resize-window", "-t", "am_ab12:^", "-x", "60", "-y", "20")
+	window := func() string {
+		return tmux("agentmgr", "display-message", "-p", "-t", "am_ab12:^", "#{window-size} #{window_width}x#{window_height}")
+	}
+	waitFor := func(want string) {
+		t.Helper()
+		got := ""
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if got = window(); got == want {
+				return
+			}
+		}
+		t.Fatalf("window = %q, want %q", got, want)
+	}
+
+	// The outer server is the user's terminal: 120x40, with the host
+	// session's status line taking one row of it.
+	tmux("outer", "new-session", "-d", "-x", "120", "-y", "40", "sh", "-c", "("+attachScript("ab12")+"); echo attach-ended; exec cat")
+	waitFor("latest 120x39")
+
+	tmux("agentmgr", "detach-client", "-s", "am_ab12")
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(tmux("outer", "capture-pane", "-p"), "attach-ended"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the attach never ended")
+		}
+	}
+	waitFor("manual 60x20")
 }

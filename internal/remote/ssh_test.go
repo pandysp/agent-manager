@@ -232,8 +232,8 @@ func TestAttachCommand(t *testing.T) {
 	}
 	// TestAttachScriptTakesBackTheHostsRequest runs the script itself.
 	want := quoteWords([]string{"tmux", "-u", "-L", "agentmgr", "attach-session", "-t", "am_a1b2c3d4"}) + "; "
-	if got := cmd.Args[len(cmd.Args)-1]; got != loginShell(attachScript("a1b2c3d4")) || !strings.HasPrefix(attachScript("a1b2c3d4"), want) {
-		t.Fatalf("attach runs %q, want it to start with %q", got, want)
+	if got := cmd.Args[len(cmd.Args)-1]; got != loginShell(attachScript("a1b2c3d4")) || !strings.Contains(attachScript("a1b2c3d4"), want) {
+		t.Fatalf("attach runs %q, want it to hold %q", got, want)
 	}
 	for _, entry := range cmd.Env {
 		if strings.HasPrefix(entry, "TMUX=") {
