@@ -28,6 +28,9 @@ import (
 // A missing prior hash (first observation, or post-resize rebaseline)
 // never invents working and never collapses finished/waiting to the tool
 // default: the stored status holds until the next poll has a baseline.
+// A starting row counts as unseen too: a kill and a relaunch inside one
+// poll interval leave the hash of the agent that died, and the new one's
+// first paint is not a turn.
 //
 // Waiting can be acknowledged too, for a prompt the user means to leave or
 // a screen the rules misread: the acked session reads idle while the pane
@@ -84,7 +87,7 @@ func (p *Runner) paneVerdict(sess store.Session, pane string, agentAlive bool, p
 	newStatus, matched := p.engine.Match(sess.Tool, text)
 	stuck := matched && newStatus == status.Working
 	if hasRegion && (!matched || stuck) {
-		if previous, seen := p.paneHashes[sess.ID]; seen {
+		if previous, seen := p.paneHashes[sess.ID]; seen && sess.Status != status.Starting {
 			if previous != regionHash {
 				if !matched {
 					newStatus = status.Working
