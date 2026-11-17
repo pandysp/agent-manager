@@ -1089,6 +1089,40 @@ func TestRebaselineIdleStaysIdle(t *testing.T) {
 	}
 }
 
+// A kill and a relaunch that both land between two polls, from the restart
+// key or from another process such as a manager on another machine, leave
+// the hash of the pane that died. The relaunched agent's first paint is not
+// a turn.
+func TestRelaunchBetweenPollsDoesNotReadWorking(t *testing.T) {
+	m := buildModel(t)
+	if err := m.spawnSession("ready-tool", "relaunched", t.TempDir(), "", "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	sess := m.sessions[0]
+	waitForPane(t, m, sess.ID, "earlier turn")
+	m.applyCmd(t, nil)
+
+	if err := m.tmux.Kill(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.tmux.Create(sess.ID, sess.Cwd, m.cfg.Tools[sess.Tool].Command, nil, 160, 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.UpdateStatus(sess.ID, status.Starting); err != nil {
+		t.Fatal(err)
+	}
+	settledPane(t, m, sess.ID, "❯")
+	m.applyCmd(t, nil)
+	if got := m.sessions[0].Status; got != status.Idle {
+		t.Fatalf("a relaunched agent that has done nothing should read idle, got %q", got)
+	}
+	waitForPane(t, m, sess.ID, "first turn")
+	m.applyCmd(t, nil)
+	if got := m.sessions[0].Status; got != status.Working {
+		t.Fatalf("the relaunched agent's first turn should read working, got %q", got)
+	}
+}
+
 func TestLiveQuietTurnResolvesFinished(t *testing.T) {
 	m := buildModel(t)
 	if err := m.spawnSession("quietchat", "quiet-live", t.TempDir(), "", "", false, false); err != nil {
