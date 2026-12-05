@@ -16,7 +16,8 @@ func processArgs(pid int) (args []string, alive bool) {
 	buf, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil {
 		// The kernel refuses alike a process that exited and one another
-		// user owns. Only the second refuses a signal too.
+		// user owns, and answers a running one of ours without needing a
+		// descriptor. Only another user's process refuses a signal too.
 		return nil, errors.Is(unix.Kill(pid, 0), unix.EPERM)
 	}
 	if len(buf) < 4 {

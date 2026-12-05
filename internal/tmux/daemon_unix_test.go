@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -23,7 +25,16 @@ func TestProcessArgsReportsAnExitedProcess(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	pid := strconv.Itoa(cmd.Process.Pid)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		state, _ := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		if strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("true never became a zombie: state %q", state)
+		}
+	}
 	if _, alive := processArgs(cmd.Process.Pid); alive {
 		t.Fatal("processArgs(unreaped) is alive, want exited")
 	}

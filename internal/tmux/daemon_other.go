@@ -18,8 +18,9 @@ func processArgs(pid int) (args []string, alive bool) {
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		// A /proc mounted with hidepid shows another user's process as
-		// missing. Only a process that still runs refuses a signal.
-		return nil, errors.Is(unix.Kill(pid, 0), unix.EPERM)
+		// missing, and a read can fail for want of a descriptor. Only a
+		// process that is gone takes no signal.
+		return nil, !errors.Is(unix.Kill(pid, 0), unix.ESRCH)
 	}
 	// An exited process that is not yet reaped has no arguments left.
 	if len(cmdline) == 0 {
