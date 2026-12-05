@@ -453,31 +453,22 @@ func resolvedSocket(path string) string {
 	return filepath.Clean(path)
 }
 
-func processParents() (parents map[int]int, daemons map[int]bool, err error) {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,args=").Output()
+func processParents() (map[int]int, error) {
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
 	if err != nil {
-		return nil, nil, fmt.Errorf("list processes: %w", err)
+		return nil, fmt.Errorf("list processes: %w", err)
 	}
-	parents, daemons = map[int]int{}, map[int]bool{}
+	parents := map[int]int{}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		if len(fields) != 2 {
 			continue
 		}
 		pid, pidErr := strconv.Atoi(fields[0])
 		ppid, ppidErr := strconv.Atoi(fields[1])
 		if pidErr == nil && ppidErr == nil {
 			parents[pid] = ppid
-			daemons[pid] = claudeDaemon(fields[2:])
 		}
 	}
-	return parents, daemons, nil
-}
-
-// claudeDaemon reports whether a command line is Claude Code's daemon,
-// which `claude --bg`, /background and the agent view start on demand.
-// Only the executable counts, so an agent whose prompt quotes the command
-// is not taken for it.
-func claudeDaemon(args []string) bool {
-	return len(args) >= 3 && filepath.Base(args[0]) == "claude" && args[1] == "daemon" && args[2] == "run"
+	return parents, nil
 }

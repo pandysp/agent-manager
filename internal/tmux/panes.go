@@ -241,7 +241,7 @@ func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err er
 			sessions[id] = strings.TrimPrefix(fields[2], prefix)
 		}
 	}
-	parents, daemons, err := processParents()
+	parents, err := processParents()
 	if err != nil {
 		return "", false, err
 	}
@@ -251,7 +251,7 @@ func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err er
 	// The step bound stops a parent loop, which a racing ps snapshot can
 	// produce when a pid is reused mid-listing.
 	for steps := 0; pid > 1 && steps <= len(parents); steps++ {
-		if daemons[pid] {
+		if claudeDaemon(processArgs(pid)) {
 			return "", true, nil
 		}
 		if name, ok := sessions[pid]; ok {

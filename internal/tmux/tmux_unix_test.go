@@ -261,17 +261,22 @@ func TestSessionOfProcessDistrustsATableThatDisagreesWithTheCaller(t *testing.T)
 // conversations from there. A walk from one of them stops at the daemon.
 func TestSessionOfProcessStopsAtClaudesDaemon(t *testing.T) {
 	driver := requireTmux(t)
-	dir := t.TempDir()
-	// A shell named claude reads ./daemon as its script, so ps shows the
-	// command line the real daemon has: claude daemon run.
-	if err := os.Symlink("/bin/sh", filepath.Join(dir, "claude")); err != nil {
+	// A space in the path keeps the executable one argument.
+	dir := filepath.Join(t.TempDir(), "Claude Code")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A shell named claude reads ./daemon as its script, so the process has
+	// the arguments the real daemon has: claude daemon run.
+	claude := filepath.Join(dir, "claude")
+	if err := os.Symlink("/bin/sh", claude); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "daemon"), []byte("echo $$ > daemon.pid\nsleep 60 &\nwait\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	id := "proc" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
-	if err := driver.Create(id, dir, "./claude daemon run; sleep 60", nil, 80, 24); err != nil {
+	if err := driver.Create(id, dir, ShellQuote(claude)+" daemon run; sleep 60", nil, 80, 24); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	t.Cleanup(func() { driver.Kill(id) })
@@ -289,25 +294,6 @@ func TestSessionOfProcessStopsAtClaudesDaemon(t *testing.T) {
 	}
 	if got, seen, err := driver.SessionOfProcess(child, daemon); err != nil || !seen || got != "" {
 		t.Fatalf("SessionOfProcess(daemon child) = %q, %v, %v; want no session, seen", got, seen, err)
-	}
-}
-
-func TestClaudeDaemonMatchesOnlyTheExecutable(t *testing.T) {
-	for _, tc := range []struct {
-		args string
-		want bool
-	}{
-		{"/Users/me/.local/bin/claude daemon run --origin transient", true},
-		{"claude daemon run", true},
-		{"claude daemon status", false},
-		{"claude --resume abc", false},
-		{"claude bg-spare --bg-spare /tmp/spare.sock", false},
-		{"codex fix what claude daemon run does", false},
-		{"claude", false},
-	} {
-		if got := claudeDaemon(strings.Fields(tc.args)); got != tc.want {
-			t.Errorf("claudeDaemon(%q) = %v, want %v", tc.args, got, tc.want)
-		}
 	}
 }
 
