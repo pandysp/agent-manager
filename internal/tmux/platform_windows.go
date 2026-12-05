@@ -520,14 +520,16 @@ func (d *Driver) SessionOfPane(tmuxEnv, paneID string) (string, error) {
 	return "", nil
 }
 
-func processParents() (map[int]int, error) {
+// processParents names no daemon here: the snapshot carries executable
+// names, and Claude Code's daemon and its agents are both claude.
+func processParents() (parents map[int]int, daemons map[int]bool, err error) {
 	entries, err := proctree.Snapshot()
 	if err != nil {
-		return nil, fmt.Errorf("list processes: %w", err)
+		return nil, nil, fmt.Errorf("list processes: %w", err)
 	}
-	parents := make(map[int]int, len(entries))
+	parents = make(map[int]int, len(entries))
 	for _, entry := range entries {
 		parents[entry.PID] = entry.PPID
 	}
-	return parents, nil
+	return parents, nil, nil
 }

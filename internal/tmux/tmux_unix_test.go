@@ -256,6 +256,61 @@ func TestSessionOfProcessDistrustsATableThatDisagreesWithTheCaller(t *testing.T)
 	}
 }
 
+// Claude Code's daemon sits below the pane of the agent that started it
+// until that agent exits, and serves every session's background
+// conversations from there. A walk from one of them stops at the daemon.
+func TestSessionOfProcessStopsAtClaudesDaemon(t *testing.T) {
+	driver := requireTmux(t)
+	dir := t.TempDir()
+	// A shell named claude reads ./daemon as its script, so ps shows the
+	// command line the real daemon has: claude daemon run.
+	if err := os.Symlink("/bin/sh", filepath.Join(dir, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "daemon"), []byte("echo $$ > daemon.pid\nsleep 60 &\nwait\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := "proc" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	if err := driver.Create(id, dir, "./claude daemon run; sleep 60", nil, 80, 24); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { driver.Kill(id) })
+
+	var daemon, child int
+	for deadline := time.Now().Add(5 * time.Second); child == 0 && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		out, _ := os.ReadFile(filepath.Join(dir, "daemon.pid"))
+		if daemon, _ = strconv.Atoi(strings.TrimSpace(string(out))); daemon != 0 {
+			out, _ := exec.Command("pgrep", "-P", strconv.Itoa(daemon), "sleep").Output()
+			child, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+		}
+	}
+	if child == 0 {
+		t.Fatalf("no sleep under the daemon (pid %d)", daemon)
+	}
+	if got, seen, err := driver.SessionOfProcess(child, daemon); err != nil || !seen || got != "" {
+		t.Fatalf("SessionOfProcess(daemon child) = %q, %v, %v; want no session, seen", got, seen, err)
+	}
+}
+
+func TestClaudeDaemonMatchesOnlyTheExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want bool
+	}{
+		{"/Users/me/.local/bin/claude daemon run --origin transient", true},
+		{"claude daemon run", true},
+		{"claude daemon status", false},
+		{"claude --resume abc", false},
+		{"claude bg-spare --bg-spare /tmp/spare.sock", false},
+		{"codex fix what claude daemon run does", false},
+		{"claude", false},
+	} {
+		if got := claudeDaemon(strings.Fields(tc.args)); got != tc.want {
+			t.Errorf("claudeDaemon(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
 // tmux hands the launch to its default-shell with -c, and Debian's dash or
 // fish stays on above a command it was not told to exec. A default-shell that
 // always waits on its command stands in for them on every platform. The launch

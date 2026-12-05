@@ -219,6 +219,11 @@ var paneIDPattern = regexp.MustCompile(`^%[0-9]+$`)
 // bubblewrap unshares it): the server is missing from the table, or the
 // table gives pid another parent, and the walk proves nothing either way.
 // When seen is true, an empty name means no managed pane started pid.
+//
+// The walk stops at Claude Code's daemon. The daemon serves every
+// session's background conversations, yet until the agent that started it
+// exits, it sits below that agent's pane, and every process it runs would
+// otherwise speak for that one session.
 func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err error) {
 	out, err := d.run("list-panes", "-a", "-F", "#{pid} #{pane_pid} #{session_name}")
 	if err != nil {
@@ -236,7 +241,7 @@ func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err er
 			sessions[id] = strings.TrimPrefix(fields[2], prefix)
 		}
 	}
-	parents, err := processParents()
+	parents, daemons, err := processParents()
 	if err != nil {
 		return "", false, err
 	}
@@ -246,6 +251,9 @@ func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err er
 	// The step bound stops a parent loop, which a racing ps snapshot can
 	// produce when a pid is reused mid-listing.
 	for steps := 0; pid > 1 && steps <= len(parents); steps++ {
+		if daemons[pid] {
+			return "", true, nil
+		}
 		if name, ok := sessions[pid]; ok {
 			return name, true, nil
 		}
