@@ -7,22 +7,38 @@ import (
 	"os/exec"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestProcessArgsReadsTheArgumentsApart(t *testing.T) {
-	if got, err := processArgs(os.Getpid()); err != nil || !slices.Equal(got, os.Args) {
-		t.Fatalf("processArgs(self) = %q, %v; want %q", got, err, os.Args)
+	if got, alive := processArgs(os.Getpid()); !alive || !slices.Equal(got, os.Args) {
+		t.Fatalf("processArgs(self) = %q, %v; want %q, alive", got, alive, os.Args)
 	}
 }
 
-// The walk ends at a process that exited since the listing, the way
-// Claude Code's daemon can between the two reads, so reading one must fail.
-func TestProcessArgsFailsForAnExitedProcess(t *testing.T) {
+// Claude Code's daemon can exit between the listing and the walk, and the
+// walk ends there, whether or not the process was reaped yet.
+func TestProcessArgsReportsAnExitedProcess(t *testing.T) {
 	cmd := exec.Command("true")
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := processArgs(cmd.Process.Pid); err == nil {
-		t.Fatalf("processArgs(exited) = %q, want an error", got)
+	time.Sleep(200 * time.Millisecond)
+	if _, alive := processArgs(cmd.Process.Pid); alive {
+		t.Fatal("processArgs(unreaped) is alive, want exited")
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, alive := processArgs(cmd.Process.Pid); alive {
+		t.Fatal("processArgs(reaped) is alive, want exited")
+	}
+}
+
+// Another user's process, such as a sudo above the caller, still runs even
+// when its arguments are out of reach, so the walk goes on past it.
+func TestProcessArgsKeepsAnotherUsersProcessAlive(t *testing.T) {
+	if _, alive := processArgs(1); !alive {
+		t.Fatal("processArgs(1) is not alive")
 	}
 }

@@ -251,10 +251,10 @@ func (d *Driver) SessionOfProcess(pid, ppid int) (name string, seen bool, err er
 	// The step bound stops a parent loop, which a racing ps snapshot can
 	// produce when a pid is reused mid-listing.
 	for steps := 0; pid > 1 && steps <= len(parents); steps++ {
-		// A process gone since the listing took its children with it to
+		// A process that exited since the listing passed its children to
 		// init, so nothing past it sits below a pane any longer.
-		args, err := processArgs(pid)
-		if err != nil || claudeDaemon(args) {
+		args, alive := processArgs(pid)
+		if !alive || claudeDaemon(args) {
 			return "", true, nil
 		}
 		if name, ok := sessions[pid]; ok {
