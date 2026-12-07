@@ -108,7 +108,7 @@ func (p *Preview) Screen(width, height int, view ScreenView) []string {
 		}
 		return []string{view.Muted.Render("(no output yet)")}
 	}
-	lines := strings.Split(ScreenText(text), "\n")
+	lines := presentation.CaptureRows(ScreenText(text))
 	if len(lines) > height {
 		lines = lines[len(lines)-height:]
 	}

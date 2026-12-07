@@ -322,7 +322,7 @@ func (w *Watcher) Query(command string) (string, bool) {
 // client, or by a forked capture of the same rows when there is none.
 func (w *Watcher) History(id string, lines int) (string, bool) {
 	if !w.servingPrintsLeak() {
-		out, ok := w.Query(fmt.Sprintf(`capture-pane -p -e -t %s -S %d -E -`, tmux.PaneTarget(id), -lines))
+		out, ok := w.Query(fmt.Sprintf(`capture-pane -p -e -N -t %s -S %d -E -`, tmux.PaneTarget(id), -lines))
 		if ok {
 			return MatchExecShape(out), true
 		}
@@ -331,7 +331,7 @@ func (w *Watcher) History(id string, lines int) (string, bool) {
 	// forked capture of the same rows comes back in the exec shape already.
 	ctx, cancel := context.WithTimeout(context.Background(), controlCallTimeout)
 	defer cancel()
-	out, err := w.driver.CapturePaneHistoryContext(ctx, id, lines)
+	out, err := w.driver.CaptureScreenHistoryContext(ctx, id, lines)
 	return out, err == nil
 }
 
@@ -368,7 +368,7 @@ func (w *Watcher) capturePane(ctx context.Context, control *tmux.Control, reader
 	if w.printsLeak(ctx, control) {
 		return reader.Read(ctx, control)
 	}
-	pane, err := control.CommandContext(ctx, "capture-pane -p -e -t "+tmux.PaneTarget(id))
+	pane, err := control.CommandContext(ctx, "capture-pane -p -e -N -t "+tmux.PaneTarget(id))
 	if err != nil {
 		return "", err
 	}
@@ -689,7 +689,7 @@ func (w *Watcher) look(ctx context.Context, id string, stop <-chan struct{}, pre
 	landed := w.landed
 	w.mu.Unlock()
 	callCtx, cancelCall := context.WithTimeout(ctx, controlCallTimeout)
-	pane, err := w.driver.CapturePaneContext(callCtx, id)
+	pane, err := w.driver.CaptureScreenContext(callCtx, id)
 	cancelCall()
 	if err != nil {
 		w.report(stop, fmt.Errorf("preview of %s: %w", id, err))

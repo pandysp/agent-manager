@@ -389,7 +389,7 @@ func (t *Terminals) read(sessionID, terminalID string, styled bool) (TerminalScr
 	if !runtime.driver.Exists(terminal.ID) {
 		return TerminalScreen{}, fmt.Errorf("terminal %s is not running; revive it in Agent Manager first", terminal.ID)
 	}
-	output, err := runtime.driver.CapturePane(terminal.ID)
+	output, err := captureScreen(runtime.driver, terminal.ID, styled)
 	if err != nil {
 		return TerminalScreen{}, err
 	}

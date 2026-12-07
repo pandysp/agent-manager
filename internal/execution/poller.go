@@ -555,7 +555,11 @@ func (p *Runner) step(ctx context.Context) Result {
 					sessions[i].Acked = false
 				}
 				if sess.ID == selectedID {
-					preview = pane
+					// The preview draws the screen capture, whose rows keep
+					// the cells a background fills them out with.
+					if screen, err := p.tmux.CaptureScreen(sess.ID); err == nil {
+						preview = screen
+					}
 				}
 				if sent || delivered {
 					readAhead, histories = false, nil

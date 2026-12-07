@@ -14,12 +14,6 @@ func (d *Driver) CapturePane(id string) (string, error) {
 	return d.run("capture-pane", "-p", "-e", "-t", PaneTarget(id))
 }
 
-// CapturePaneContext is CapturePane bounded by ctx, for a watcher whose
-// close must not wait on a capture still in flight.
-func (d *Driver) CapturePaneContext(ctx context.Context, id string) (string, error) {
-	return d.runContext(ctx, "capture-pane", "-p", "-e", "-t", PaneTarget(id))
-}
-
 // CapturePaneHistory captures the pane with up to `lines` history rows
 // above the visible ones, for extractions whose anchor — a message
 // bullet, a prompt echo — can scroll off the visible screen.
@@ -67,6 +61,29 @@ func (d *Driver) captureEach(ctx context.Context, ids []string, history int) map
 		}
 	}
 	return panes
+}
+
+// CaptureScreen is the visible pane as previews draw it: escapes intact
+// and every row kept out to its last cell (-N). tmux writes an SGR only
+// where the pen changes, and its pen runs on from one row into the next,
+// so the spaces a row ends in are what tells a row painted in that pen,
+// such as the padding of a message block, from a row with no cells, which
+// shows on the default background. Text readers use CapturePane, whose
+// rows end at their last character.
+func (d *Driver) CaptureScreen(id string) (string, error) {
+	return d.run("capture-pane", "-p", "-e", "-N", "-t", PaneTarget(id))
+}
+
+// CaptureScreenContext is CaptureScreen bounded by ctx, for a watcher whose
+// close must not wait on a capture still in flight.
+func (d *Driver) CaptureScreenContext(ctx context.Context, id string) (string, error) {
+	return d.runContext(ctx, "capture-pane", "-p", "-e", "-N", "-t", PaneTarget(id))
+}
+
+// CaptureScreenHistoryContext is CaptureScreen with up to `lines` history
+// rows above the visible ones, bounded by ctx.
+func (d *Driver) CaptureScreenHistoryContext(ctx context.Context, id string, lines int) (string, error) {
+	return d.runContext(ctx, "capture-pane", "-p", "-e", "-N", "-S", "-"+strconv.Itoa(lines), "-t", PaneTarget(id))
 }
 
 func (d *Driver) capturePlainContext(ctx context.Context, target string) (string, error) {

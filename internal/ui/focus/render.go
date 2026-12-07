@@ -257,7 +257,7 @@ func paneWindow(pane string, rows, caretRow int) ([]string, int) {
 	if rows <= 0 || pane == "" {
 		return nil, 0
 	}
-	lines := strings.Split(strings.TrimSuffix(pane, "\n"), "\n")
+	lines := presentation.CaptureRows(pane)
 	end := len(lines)
 	for end > 0 && strings.TrimSpace(ansi.Strip(lines[end-1])) == "" {
 		end--

@@ -129,7 +129,7 @@ func (s *State) Capture(sess store.Session, gen uint64) tea.Cmd {
 			msg.Preview = snapshot
 			return msg
 		}
-		if pane, err := s.tmux.CapturePane(sess.ID); err == nil {
+		if pane, err := s.tmux.CaptureScreen(sess.ID); err == nil {
 			msg.Preview = pane
 		}
 		if pid, err := s.tmux.PanePID(sess.ID); err == nil {
