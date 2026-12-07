@@ -68,7 +68,7 @@ func (d *Driver) ArmCapture(id string) *ArmedCapture {
 // knows a read is coming and has something else to wait for meanwhile.
 func (a *ArmedCapture) Arm() { go a.arm() }
 
-// Read returns the pane's screen as a forked capture-pane -p -e prints it.
+// Read returns the pane's screen as a forked capture-pane -p -e -N prints it.
 // The client that reads is released over control.
 func (a *ArmedCapture) Read(ctx context.Context, control *Control) (string, error) {
 	a.mu.Lock()
@@ -86,7 +86,7 @@ func (a *ArmedCapture) Read(ctx context.Context, control *Control) (string, erro
 		client = a.startArmed()
 	}
 	if client == nil {
-		return a.driver.CapturePaneContext(ctx, a.id)
+		return a.driver.CaptureScreenContext(ctx, a.id)
 	}
 	if _, err := control.commandContext(ctx, "wait-for -S "+client.channel, 1); err != nil {
 		go client.abandon(a.driver)
@@ -105,7 +105,7 @@ func (a *ArmedCapture) Read(ctx context.Context, control *Control) (string, erro
 	if client.err != nil {
 		// The session is gone, or the client was ended from outside while
 		// it waited. A plain capture tells which, with tmux's own words.
-		return a.driver.CapturePaneContext(ctx, a.id)
+		return a.driver.CaptureScreenContext(ctx, a.id)
 	}
 	return client.out.String(), nil
 }
@@ -167,7 +167,8 @@ func (a *ArmedCapture) startArmed() *armedClient {
 		[]string{"wait-for", client.channel},
 		[]string{"wait-for", "-S", client.channel},
 		[]string{"wait-for", client.channel},
-		captureCommand(a.id, 0),
+		// The screen capture CaptureScreen takes, for the preview it feeds.
+		[]string{"capture-pane", "-p", "-e", "-N", "-t", PaneTarget(a.id)},
 	))...)
 	configureBoundedCommand(cmd)
 	endWithManager(cmd)

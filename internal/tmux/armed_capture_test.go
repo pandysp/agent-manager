@@ -115,13 +115,13 @@ func TestArmedCaptureReadsThePaneAsItIsNow(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 			previous = plain
 			var err error
-			if plain, err = driver.CapturePane(id); err != nil {
-				t.Fatalf("CapturePane: %v", err)
+			if plain, err = driver.CaptureScreen(id); err != nil {
+				t.Fatalf("CaptureScreen: %v", err)
 			}
 		}
 		armed := readArmed(t, reader)
 		if armed != plain {
-			t.Fatalf("step %d: the armed read differs from a plain capture:\n armed %q\n plain %q", step, armed, plain)
+			t.Fatalf("step %d: the armed read differs from a screen capture:\n armed %q\n plain %q", step, armed, plain)
 		}
 		if !strings.Contains(armed, fmt.Sprintf("step %d", step)) {
 			t.Fatalf("step %d: the read is of an earlier screen: %q", step, armed)
@@ -168,9 +168,9 @@ func TestArmedCaptureReadsAfterItsClientWasEnded(t *testing.T) {
 	if !ended(client, 5*time.Second) {
 		t.Fatal("the client did not end")
 	}
-	plain, err := driver.CapturePane(id)
+	plain, err := driver.CaptureScreen(id)
 	if err != nil {
-		t.Fatalf("CapturePane: %v", err)
+		t.Fatalf("CaptureScreen: %v", err)
 	}
 	if armed := readArmed(t, reader); armed != plain {
 		t.Fatalf("read after its client ended = %q, want %q", armed, plain)

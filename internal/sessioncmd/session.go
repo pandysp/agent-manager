@@ -36,6 +36,16 @@ type SessionScreen struct {
 	Output  string  `json:"output" jsonschema:"plain text currently visible in the session pane"`
 }
 
+// captureScreen reads a live pane: as a preview draws it when styled, so
+// the reader can paint a background out to the cells it fills, and as text
+// otherwise.
+func captureScreen(driver *tmux.Driver, id string, styled bool) (string, error) {
+	if styled {
+		return driver.CaptureScreen(id)
+	}
+	return driver.CapturePane(id)
+}
+
 // screenOutput is a captured pane without its trailing line breaks, and
 // without its escape sequences unless styled.
 func screenOutput(pane string, styled bool) string {
@@ -189,7 +199,7 @@ func (s *Sessions) read(sessionID, targetID string, styled bool) (SessionScreen,
 			Output:  screenOutput(snapshot, styled),
 		}, nil
 	}
-	output, err := runtime.driver.CapturePane(target.ID)
+	output, err := captureScreen(runtime.driver, target.ID, styled)
 	if err != nil {
 		return SessionScreen{}, err
 	}

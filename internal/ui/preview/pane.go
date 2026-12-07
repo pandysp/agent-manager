@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/YoanWai/agent-manager/internal/ui/presentation"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -80,8 +81,7 @@ func Window(pane string, n, caretRow int) (lines []string, start int) {
 	if n <= 0 || pane == "" {
 		return nil, 0
 	}
-	// capture-pane often ends with a trailing newline; drop only that.
-	lines = strings.Split(strings.TrimSuffix(pane, "\n"), "\n")
+	lines = presentation.CaptureRows(pane)
 	end := len(lines)
 	for end > 0 && blankRow(lines[end-1]) {
 		end--

@@ -2,14 +2,18 @@ package ui
 
 import (
 	uistartup "github.com/YoanWai/agent-manager/internal/ui/startup"
+	"image/color"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/YoanWai/agent-manager/internal/status"
 	"github.com/YoanWai/agent-manager/internal/store"
+	"github.com/YoanWai/agent-manager/internal/tmux"
 	uifocus "github.com/YoanWai/agent-manager/internal/ui/focus"
 	"github.com/YoanWai/agent-manager/internal/ui/presentation"
+	uipreview "github.com/YoanWai/agent-manager/internal/ui/preview"
 	uicapture "github.com/YoanWai/agent-manager/internal/ui/preview/capture"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -434,4 +438,59 @@ func TestPreviewLeavesTheFocusedPaneAlone(t *testing.T) {
 	if !strings.Contains(first, "\x1b[") {
 		t.Fatalf("focused row 0 lost its caret: %q", first)
 	}
+}
+
+// pi paints a message block's background out to the pane's edge, padding
+// rows included, and tmux writes that background once: its pen runs on
+// from row to row, across the empty row between two blocks as well. The
+// list preview, the focused pane and a scrolled-back window paint every
+// cell of each block row in it, and the rows around and between in none.
+func TestCapturedBackgroundFillsItsBlockRowsAndNoOthers(t *testing.T) {
+	driver := requireFocusDriver(t)
+	const width, height = 40, 10
+	id := "capbg" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	paint := `printf 'plain\n\033[48;2;83;34;55m%40s%-40s\n\n%-40s\033[0m\nafter\n' '' ' first block' ' second block'; exec cat`
+	if err := driver.Create(id, os.TempDir(), "sh -c "+tmux.ShellQuote(paint), nil, width, height); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() { driver.Kill(id) })
+	var screen string
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(screen, "after"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pane never painted its blocks: %q", screen)
+		}
+		time.Sleep(20 * time.Millisecond)
+		screen, _ = driver.CaptureScreen(id)
+	}
+	block := color.RGBA{R: 83, G: 34, B: 55, A: 0xff}
+	// Rows as painted: plain, the first block's padding and text, the empty
+	// row between the blocks, the second block, after.
+	painted := []bool{false, true, true, false, true, false}
+
+	check := func(path string, rows []string, first int) {
+		t.Helper()
+		backgrounds, _ := cellColors(strings.Join(rows, "\n"), width, len(rows))
+		for y, row := range rows {
+			want := first+y < len(painted) && painted[first+y]
+			for x := range width {
+				if got := sameColor(backgrounds[y][x], block); got != want {
+					t.Fatalf("%s: row %d %q cell %d in the block's background = %v, want %v", path, first+y, ansi.Strip(row), x, got, want)
+				}
+			}
+		}
+	}
+
+	check("list preview", uipreview.Rows(screen, len(painted), width, -1, nil), 0)
+
+	var focused uifocus.Model
+	check("focused pane", focused.PrepareFrame(uifocus.FrameContext{Preview: screen, Width: width, Height: len(painted), CaretRow: -1}).Rows, 0)
+
+	// Scrolled back to a window that opens on the first block's text row,
+	// below the row that wrote its color.
+	captured := len(strings.Split(strings.TrimSuffix(screen, "\n"), "\n"))
+	window := strings.Split(strings.TrimSuffix(uifocus.BottomWindow(screen, 3, captured-5), "\n"), "\n")
+	for i, row := range window {
+		window[i] = uipreview.Line(row, width)
+	}
+	check("scrolled window", window, 2)
 }

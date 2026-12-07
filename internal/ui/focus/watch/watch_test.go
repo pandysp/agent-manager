@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -944,6 +945,8 @@ func TestFocusWatchPassesTheWatchedSessionsClipboard(t *testing.T) {
 // Where the server keeps what it prints to a control client, a forked client
 // reads the pane instead. Whichever reads, the frame has to be the same
 // bytes: colors, wide cells, blank rows and the rows of history above them.
+var readersAgreeRow = regexp.MustCompile(`\nreaders-agree *\n`)
+
 func TestFocusWatchFramesAgreeWhicheverClientReads(t *testing.T) {
 	skipControlMode(t)
 	testenv.SkipPOSIXShell(t)
@@ -981,7 +984,8 @@ func TestFocusWatchFramesAgreeWhicheverClientReads(t *testing.T) {
 					t.Fatalf("keeps=%t: watcher lost its client: %v", keeps, lost.err)
 				}
 				got, ok := msg.(Frame)
-				if !ok || !strings.Contains(got.Preview, "\nreaders-agree\n") {
+				// Rows keep their trailing cells (-N), so the marker row ends in spaces.
+				if !ok || !readersAgreeRow.MatchString(got.Preview) {
 					continue
 				}
 				rows, ok := watch.History(id, 30)

@@ -1,6 +1,10 @@
 package focus
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/YoanWai/agent-manager/internal/ui/presentation"
+)
 
 const scrollStep = 3
 
@@ -68,9 +72,10 @@ func (m *Model) ApplyRegion(result RegionResult, currentSessionID string, curren
 }
 
 // BottomWindow is the rows-high window offset rows up from the bottom of a
-// history capture, in the capture's shape.
+// history capture, in the capture's shape, each row carrying the pen the
+// rows above the window left on.
 func BottomWindow(capture string, rows, offset int) string {
-	lines := strings.Split(strings.TrimSuffix(capture, "\n"), "\n")
+	lines := presentation.CaptureRows(capture)
 	end := max(len(lines)-offset, 0)
 	start := max(end-rows, 0)
 	return strings.Join(lines[start:end], "\n") + "\n"
