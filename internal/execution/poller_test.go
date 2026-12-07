@@ -959,10 +959,12 @@ func TestStuckGraceAcrossBuiltinTools(t *testing.T) {
 		"muse":     "❯ hello\n◇ Thinking (12s · esc to interrupt)\n── Voice input (⌥ + v to start) ────────────\n❯\n────────────────\n  echo · /work · Auto-review\n",
 		"grok": "    ⠴ Waiting for response… 1.8s                            1.8s ⇣15.4k [stop]\n" +
 			"  ╭────────────────────────────╮\n  │ ❯                        │\n  ╰──────────── Grok 4.5 (high) ─╯\n  Shift+Tab:mode  │  Ctrl+x:shortcuts\n",
-		"gemini":       "completed output\n> \nesc to cancel\n",
-		"antigravity":  "> list the files\n\n⠋ Generating\n\n> \n",
-		"hermes":       "  ◇ cogitating...  (  4.2s)\n  ⚕ hermes-4 │ ctx -- │ ⏱ 4s\n────────────────────────\n⚕ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n",
-		"pi":           "── ⠋ Working ─────────────────\n──────────────────────────────\n~/dev/project (main)\n↑116 ↓26k $2.862 (sub) 6.2%/1.0M (auto)\n",
+		"gemini":      "completed output\n> \nesc to cancel\n",
+		"antigravity": "> list the files\n\n⠋ Generating\n\n> \n",
+		"hermes":      "  ◇ cogitating...  (  4.2s)\n  ⚕ hermes-4 │ ctx -- │ ⏱ 4s\n────────────────────────\n⚕ ❯ msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel\n",
+		"pi":          "── ⠋ Working ─────────────────\n──────────────────────────────\n~/dev/project (main)\n↑116 ↓26k $2.862 (sub) 6.2%/1.0M (auto)\n",
+		// pi-durable draws pi's own screen and copies its status keys.
+		"pi-durable":   "── ⠋ Working ─────────────────\n──────────────────────────────\n~/dev/project (main)\n↑116 ↓26k $2.862 (sub) 6.2%/1.0M (auto)\n",
 		"omp":          "please go slow\n\n  ⠋ Working…   Hello from the fake model\n ⠋ 4s > Local Model > ~/project\n╰─\n",
 		"command-code": " ✧ Thinking… esc to interrupt • 3s\n❯ \n",
 		"cursor":       "  Reply with the single word pong.\n\n ⠘⠆ Working\n\n  → Plan, search, build anything\n\n  Auto\n  ~/project\n",

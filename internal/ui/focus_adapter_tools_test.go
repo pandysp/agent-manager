@@ -40,6 +40,7 @@ var builtinKeyModes = map[string]struct {
 	"opencode":     {legacyKeys, "not verified: crashed on start in the probe"},
 	"cursor":       {legacyKeys, "not verified: stopped at login"},
 	"pi":           {legacyKeys, "not verified: not installed"},
+	"pi-durable":   {legacyKeys, "not verified: not installed; draws pi's own screen"},
 	"hermes":       {legacyKeys, "not verified: not installed"},
 	"grok":         {legacyKeys, "not verified: not installed"},
 	"antigravity":  {legacyKeys, "not verified: not installed"},
