@@ -64,7 +64,7 @@ var Palettes = []Theme{
 	},
 	{
 		Name:    "solarized dark",
-		Bg:      "#002b36",
+		Bg:      "#001e27",
 		Surface: "#073642",
 		Overlay: "#0e4753",
 		Border:  "#0e4753",
