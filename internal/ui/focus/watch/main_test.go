@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/testfixture"
 	"github.com/YoanWai/agent-manager/internal/tmux"
 )
@@ -28,7 +29,7 @@ func TestMain(m *testing.M) {
 	if code, ok := testfixture.Run(os.Args); ok {
 		os.Exit(code)
 	}
-	os.Exit(runTests(m))
+	os.Exit(testenv.IsolateTmux(func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) int {
