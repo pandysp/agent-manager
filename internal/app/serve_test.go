@@ -21,7 +21,7 @@ import (
 
 func TestMain(m *testing.M) {
 	tmux.ConfigFile = os.DevNull
-	os.Exit(m.Run())
+	os.Exit(testenv.IsolateTmux(m.Run))
 }
 
 type recordedStart struct {

@@ -6,8 +6,10 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,5 +180,60 @@ func TestRemoveIfNewReportsAFailedRemoval(t *testing.T) {
 	}
 	if len(tb.failures) != 1 {
 		t.Fatalf("failures %q, want the failed removal reported", tb.failures)
+	}
+}
+
+func TestIsolateTmuxRemovesItsServersAndDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("psmux keeps no sockets in TMUX_TMPDIR")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	t.Setenv("TMUX_TMPDIR", "")
+	t.Setenv(tmuxIsolatedEnv, "")
+	var dir, pid string
+	code := IsolateTmux(func() int {
+		dir = os.Getenv("TMUX_TMPDIR")
+		if out, err := exec.Command("tmux", "-L", "amisolate", "new-session", "-d", "sleep", "60").CombinedOutput(); err != nil {
+			t.Errorf("start tmux: %v: %s", err, out)
+			return 1
+		}
+		out, err := exec.Command("tmux", "-L", "amisolate", "display-message", "-p", "#{pid}").Output()
+		if err != nil {
+			t.Errorf("server pid: %v", err)
+			return 1
+		}
+		pid = strings.TrimSpace(string(out))
+		return 0
+	})
+	if code != 0 {
+		t.Fatalf("IsolateTmux = %d, want 0", code)
+	}
+	if !strings.HasPrefix(dir, "/tmp/") {
+		t.Fatalf("TMUX_TMPDIR = %q, want a directory under /tmp", dir)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s still exists after the run: %v", dir, err)
+	}
+	// With its socket gone a surviving server could no longer be reached, so
+	// look for its process instead. kill-server returns before it exits.
+	for deadline := time.Now().Add(5 * time.Second); exec.Command("kill", "-0", pid).Run() == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("tmux server %s survived the run", pid)
+		}
+	}
+}
+
+func TestIsolateTmuxKeepsTheDirectoryARunAboveItMade(t *testing.T) {
+	t.Setenv("TMUX_TMPDIR", "/tmp/outer-run")
+	t.Setenv(tmuxIsolatedEnv, "/tmp/outer-run")
+	var dir string
+	IsolateTmux(func() int {
+		dir = os.Getenv("TMUX_TMPDIR")
+		return 0
+	})
+	if dir != "/tmp/outer-run" {
+		t.Fatalf("TMUX_TMPDIR in a nested run = %q, want the outer run's /tmp/outer-run", dir)
 	}
 }
