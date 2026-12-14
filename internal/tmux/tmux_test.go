@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(runTests(m))
+	os.Exit(testenv.IsolateTmux(func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) int {

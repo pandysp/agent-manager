@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 	if notify.LaunchedAsHelper() {
 		os.Exit(notify.HelperMain(os.Args[1:]))
 	}
-	os.Exit(runTests(m))
+	os.Exit(testenv.IsolateTmux(func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) int {

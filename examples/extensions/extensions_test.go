@@ -15,12 +15,13 @@ import (
 	"github.com/YoanWai/agent-manager/internal/hooks"
 	"github.com/YoanWai/agent-manager/internal/sessioncmd"
 	"github.com/YoanWai/agent-manager/internal/store"
+	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/tmux"
 )
 
 func TestMain(m *testing.M) {
 	tmux.ConfigFile = os.DevNull
-	os.Exit(m.Run())
+	os.Exit(testenv.IsolateTmux(m.Run))
 }
 
 func TestBacklogReadsDeliveredReplacementInsteadOfRetainingOldBadge(t *testing.T) {

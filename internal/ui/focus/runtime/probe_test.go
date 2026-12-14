@@ -5,12 +5,13 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/tmux"
 )
 
 func TestMain(m *testing.M) {
 	tmux.ConfigFile = os.DevNull
-	os.Exit(m.Run())
+	os.Exit(testenv.IsolateTmux(m.Run))
 }
 
 // A probe of a window tmux does not hold refuses the entry, which is the only

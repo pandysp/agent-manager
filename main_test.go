@@ -24,6 +24,7 @@ import (
 	"github.com/YoanWai/agent-manager/internal/hooks"
 	"github.com/YoanWai/agent-manager/internal/sessioncmd"
 	"github.com/YoanWai/agent-manager/internal/termseq"
+	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/tmux"
 	uifocus "github.com/YoanWai/agent-manager/internal/ui/focus"
 	uiterminal "github.com/YoanWai/agent-manager/internal/ui/terminal"
@@ -32,7 +33,7 @@ import (
 
 func TestMain(m *testing.M) {
 	tmux.ConfigFile = os.DevNull
-	os.Exit(m.Run())
+	os.Exit(testenv.IsolateTmux(m.Run))
 }
 
 func prepareMainProcess() bool {

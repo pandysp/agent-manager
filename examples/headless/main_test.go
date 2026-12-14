@@ -15,13 +15,14 @@ import (
 	"time"
 
 	"github.com/YoanWai/agent-manager/internal/store"
+	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/tmux"
 	"path/filepath"
 )
 
 func TestMain(m *testing.M) {
 	tmux.ConfigFile = os.DevNull
-	os.Exit(m.Run())
+	os.Exit(testenv.IsolateTmux(m.Run))
 }
 
 type cancelWriter struct {
