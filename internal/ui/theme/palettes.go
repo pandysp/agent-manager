@@ -233,6 +233,29 @@ var Palettes = []Theme{
 		Idle:     "#63636d",
 	},
 	{
+		Name: "hn after dark",
+		// Ghostty's "HN After Dark": the neutral near-black and warm white of
+		// the Claude and Codex desktop apps, with ANSI colours that stay
+		// readable. Surface and Overlay are those apps' message-bubble greys.
+		Bg:      "#181818",
+		Surface: "#252525",
+		Overlay: "#2f2f2e",
+		Border:  "#2f2f2e",
+		Bright:  "#ffffff",
+		Text:    "#f6f6ef",
+		Dim:     "#929292",
+		Subtle:  "#5c5c5a",
+		Accent:  "#5599ff",
+		Accent2: "#53c5e8",
+		Remote:  "#c27acb",
+
+		Working:  "#5599ff",
+		Waiting:  "#e5b94d",
+		Finished: "#65c878",
+		Errored:  "#ff765c",
+		Idle:     "#5c5c5a",
+	},
+	{
 		Name:    "kanagawa wave",
 		Bg:      "#1f1f28",
 		Surface: "#2a2a37",
