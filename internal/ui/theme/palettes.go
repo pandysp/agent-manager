@@ -233,6 +233,32 @@ var Palettes = []Theme{
 		Idle:     "#63636d",
 	},
 	{
+		Name: "raycast dark",
+		// Ghostty's "Raycast Dark", close to the Claude and Codex desktop
+		// apps: neutral near-black, near-white text, a grey cursor and no
+		// orange. Every colour except Surface and Text comes from the theme
+		// file (Dim is its cursor-text, Subtle its selection-foreground,
+		// Overlay its selection). Text is softened from the file's #ffffff,
+		// which glared.
+		Bg:      "#1a1a1a",
+		Surface: "#262626",
+		Overlay: "#333333",
+		Border:  "#333333",
+		Bright:  "#ffffff",
+		Text:    "#e6e6e6",
+		Dim:     "#999999",
+		Subtle:  "#595959",
+		Accent:  "#56c2ff",
+		Accent2: "#52eee5",
+		Remote:  "#cf2f98",
+
+		Working:  "#56c2ff",
+		Waiting:  "#ffc531",
+		Finished: "#59d499",
+		Errored:  "#ff5360",
+		Idle:     "#595959",
+	},
+	{
 		Name:    "kanagawa wave",
 		Bg:      "#1f1f28",
 		Surface: "#2a2a37",
