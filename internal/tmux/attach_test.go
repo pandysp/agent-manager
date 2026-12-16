@@ -3,6 +3,8 @@ package tmux
 import (
 	"github.com/YoanWai/agent-manager/internal/testenv"
 	"os"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -200,5 +202,18 @@ func TestResizePinsTheAgentWindowNotTheCurrentOne(t *testing.T) {
 	}
 	if got := panes[id]; got.Width != 100 || got.Height != 30 {
 		t.Fatalf("agent pane = %dx%d, want the preview box 100x30", got.Width, got.Height)
+	}
+}
+
+func TestOnlyInteractiveAttachUsesTheTerminalLocale(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("psmux does not use -u")
+	}
+	driver := &Driver{bin: Binary, socket: testSocket}
+	if args := driver.AttachCommand("enc").Args; slices.Contains(args, "-u") {
+		t.Errorf("interactive attach forces UTF-8: %q", args)
+	}
+	if args := driver.commandContext(t.Context(), "-C", "attach-session", "-t", "am_enc").Args; !slices.Contains(args, "-u") {
+		t.Errorf("control mode depends on the locale: %q", args)
 	}
 }
