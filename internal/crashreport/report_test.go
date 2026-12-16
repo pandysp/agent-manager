@@ -269,7 +269,11 @@ func TestScrubKeepsRepoRelativeFilename(t *testing.T) {
 	}
 	payload, err := json.Marshal(clean)
 	testenv.Must(t, err)
-	if strings.Contains(string(payload), root) {
-		t.Fatal("build checkout leaked")
+	// Under -trimpath the root is the module path, which every function name
+	// carries, so look for the absolute paths the frames came in with.
+	for _, absolute := range []string{root + "/internal/ui/updates.go", root + "/main.go"} {
+		if strings.Contains(string(payload), absolute) {
+			t.Fatalf("build checkout leaked: %s", absolute)
+		}
 	}
 }
