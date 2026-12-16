@@ -109,7 +109,9 @@ func TestHelpReadsCoordinationWithoutUpdatingTheProfile(t *testing.T) {
 		{name: "live WAL", setup: "PRAGMA journal_mode=WAL; " + proactive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			// The read-only SQLite URI must preserve the literal %20 in this path.
+			dir := filepath.Join(t.TempDir(), "profile %20 #1")
+			testenv.Must(t, os.Mkdir(dir, 0o700))
 			testenv.Must(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("editor = 'vim'\n"), 0o600))
 			db, err := sql.Open("sqlite", filepath.Join(dir, "state.db"))
 			testenv.Must(t, err)
