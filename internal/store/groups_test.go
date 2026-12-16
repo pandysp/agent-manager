@@ -466,7 +466,8 @@ func TestRestoreSubgroupClearsOnlyItsGroupAncestors(t *testing.T) {
 		t.Run(root, func(t *testing.T) {
 			st := newTestStore(t)
 			selected := root + "/mid/target"
-			for _, path := range []string{root, root + "/mid", selected, selected + "/deep", selected + "-other", root + "/sibling"} {
+			other := root + "/mid/Target/deep"
+			for _, path := range []string{root, root + "/mid", selected, selected + "/deep", selected + "-other", other, root + "/sibling"} {
 				testenv.Must(t, st.CreateGroup(path, ""))
 				testenv.Must(t, st.CreateSession(sample(path, path)))
 			}
@@ -477,12 +478,12 @@ func TestRestoreSubgroupClearsOnlyItsGroupAncestors(t *testing.T) {
 					t.Errorf("restored group ancestry remains archived: %s", path)
 				}
 			}
-			for _, path := range []string{root, root + "/mid", selected + "-other", root + "/sibling"} {
+			for _, path := range []string{root, root + "/mid", selected + "-other", other, root + "/sibling"} {
 				if !sessionArchived(t, st, path) {
 					t.Errorf("unrelated session restored: %s", path)
 				}
 			}
-			for _, path := range []string{selected + "-other", root + "/sibling"} {
+			for _, path := range []string{selected + "-other", other, root + "/sibling"} {
 				if !groupArchived(t, st, path) {
 					t.Errorf("unrelated group restored: %s", path)
 				}
