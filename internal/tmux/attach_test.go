@@ -205,15 +205,18 @@ func TestResizePinsTheAgentWindowNotTheCurrentOne(t *testing.T) {
 	}
 }
 
-func TestOnlyInteractiveAttachUsesTheTerminalLocale(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("psmux does not use -u")
-	}
+func TestClientEncoding(t *testing.T) {
 	driver := &Driver{bin: Binary, socket: testSocket}
 	if args := driver.AttachCommand("enc").Args; slices.Contains(args, "-u") {
 		t.Errorf("interactive attach forces UTF-8: %q", args)
 	}
-	if args := driver.commandContext(t.Context(), "-C", "attach-session", "-t", "am_enc").Args; !slices.Contains(args, "-u") {
-		t.Errorf("control mode depends on the locale: %q", args)
+	wantUTF8 := runtime.GOOS != "windows"
+	for _, args := range [][]string{
+		driver.command("list-panes", "-a").Args,
+		driver.commandContext(t.Context(), "-C", "attach-session", "-t", "am_enc").Args,
+	} {
+		if slices.Contains(args, "-u") != wantUTF8 {
+			t.Errorf("%q: want -u present = %t", args, wantUTF8)
+		}
 	}
 }
