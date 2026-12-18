@@ -536,9 +536,8 @@ func (p *Runner) step(ctx context.Context) Result {
 				// A launch input sent this tick leaves pane and derived
 				// describing the moment before it was typed, so the message
 				// waits for the next capture rather than landing on a pane
-				// that is already starting a turn. A session that asked to end
-				// after its turn gets no new one: the end acts on this rest.
-				if fresh && !sent && len(sessions[i].PendingInputs) == 0 && sess.AfterTurn == "" {
+				// that is already starting a turn.
+				if fresh && !sent && len(sessions[i].PendingInputs) == 0 {
 					delivered, err = p.maybeDeliverInbox(sess, pane, derived, agentAlive)
 					if err != nil {
 						return Result{Err: err}

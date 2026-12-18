@@ -162,7 +162,9 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	if !msg.SubmittedAt.IsZero() {
 		return false, p.settleSubmit(sess, msg, derived, agentAlive)
 	}
-	if !agentAlive || !pendingDeliverable(derived) {
+	// A session that asked to end after its turn gets no new one: the end
+	// acts on this rest, and the message waits where its sender sees it held.
+	if sess.AfterTurn != "" || !agentAlive || !pendingDeliverable(derived) {
 		return false, nil
 	}
 	clean := ansi.Strip(pane)
