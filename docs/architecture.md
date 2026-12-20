@@ -211,15 +211,21 @@ new blank there if the footer moved down or a transcript row moved into
 scrollback.
 
 The extra capture has a deadline and is skipped if the first Enter needs
-the remaining time. If it times out, the earlier pane that showed the
-composer fill must still match, with no exception for a new line break.
-Either capture can show a paste still being drawn. If a line resembles
-part of the message, even with spaces edited, the full message must
-have appeared before Enter. Only row breaks allow wrapping. Spaces
-inside each row and literal box characters matter. The driver ignores
-line-end padding on both sides. A gutter must span the whole message.
-A collapsed paste label can still match. A uniform change in indentation
-or a bar on every line can look like the editor’s margin. Identical
+the remaining time. If it fails, the earlier pane that showed the composer
+fill must still match, with no exception for a new line break. The final
+composer read must agree with the pane just read. There is no atomic
+compare-and-Enter in tmux. A user typing after the final check can still
+change what Enter submits.
+
+Either capture can show a paste still being drawn. A retry needs both a
+draft line from the message and the complete paste. Only row breaks
+allow wrapping. Spaces inside each row and literal box characters matter.
+The driver ignores line-end padding. The observed prompt marker
+determines which borders are part of the editor. In a promptless
+editor a leading bar is text. A newly drawn paste label can stand
+in for the message. An unknown label, a clipped paste or an unrelated
+redraw can prevent a retry. Uniform indentation can resemble a margin.
+Moving the caret back can hide a change on another row. Identical
 renderings cannot be told apart.
 
 If an inbox paste times out in flight or the driver cannot confirm its

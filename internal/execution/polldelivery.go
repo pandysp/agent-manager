@@ -319,11 +319,11 @@ func (p *Runner) composerDraft(sess store.Session) (tmux.Draft, error) {
 		}
 		return tmux.Draft{}, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
 	}
-	line := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
+	line, marker := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
 	if line == "" {
 		return tmux.Draft{}, nil
 	}
-	return tmux.Draft{Pane: ansi.Strip(pane), Line: line}, nil
+	return tmux.Draft{Pane: ansi.Strip(pane), Line: line, Marker: marker}, nil
 }
 
 // draftCheck reads the composer afresh for the paste echo and submit checks.

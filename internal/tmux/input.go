@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 )
 
 // SendText delivers text into the session's pane and presses Enter, so the
@@ -60,8 +60,9 @@ var ErrUnsubmitted = errors.New("could not confirm submission of the pasted text
 // Draft pairs the plain pane with a line of draft text from the same
 // capture, without the tool's prompt marker. Its zero value means empty.
 type Draft struct {
-	Pane string
-	Line string
+	Pane   string
+	Line   string
+	Marker string // The actual prompt prefix. An unmarked editor reports "".
 }
 
 // SubmitTextContext is SendTextContext for a caller that can read the
@@ -210,7 +211,7 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 		enterAt := time.Now().Add(pasteSettle)
 		if drafted != nil {
 			pasted, captureErr = d.retrySnapshot(ctx, target, enterAt)
-			if errors.Is(captureErr, context.DeadlineExceeded) {
+			if captureErr != nil {
 				pasted, echoOnly = echo, true
 			}
 		}
@@ -257,7 +258,7 @@ func (d *Driver) retrySnapshot(ctx context.Context, target string, enterAt time.
 // Retry only while the pane still shows the paste as it was drawn
 // before the first Enter. Occupancy alone cannot identify the paste.
 func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted string, echoOnly bool, drafted func() (Draft, error)) error {
-	// If the extra capture missed its deadline, only an exact match
+	// If the extra capture failed, only an exact match
 	// with a visible echo can justify a retry. No scroll can be proved.
 	var history string
 	if echoOnly {
@@ -275,26 +276,24 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 		pasted = ""
 	}
 	for try := 1; ; try++ {
-		line, err := d.remainingDraft(ctx, target, drafted)
-		if err != nil || line == "" {
+		draft, err := d.remainingDraft(ctx, target, drafted)
+		if err != nil || draft.Line == "" {
 			return err
 		}
-		if try == submitTries || pasted == "" || partialPaste(before, pasted, text, line) {
+		if try == submitTries || pasted == "" {
 			return ErrUnsubmitted
 		}
-		// Read again after the last composer check, which can itself
-		// have seen a newer draft than the frame used to time the wait.
-		current, err := d.capturePlainContext(ctx, target)
-		if err != nil {
-			return err
-		}
+		current := draft.Pane
 		unchanged := echoText(current) == echoText(pasted)
+		if unchanged && !draft.matchesPaste(before, pasted, text) {
+			return ErrUnsubmitted
+		}
 		if !unchanged && !echoOnly && try == 1 {
-			unchanged = lineBreakAdded(before, pasted, current, text, line)
+			unchanged = draft.lineBreakAdded(before, pasted, current, text)
 		}
 		if !unchanged {
 			changed := fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
-			if echoOnly || try != 1 || !lineBreakScrolled(before, pasted, current, text, line) {
+			if echoOnly || try != 1 || !draft.lineBreakScrolled(before, pasted, current, text) {
 				return changed
 			}
 			// An identical earlier history row could hide a deleted line.
@@ -316,48 +315,82 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 	}
 }
 
-// An early snapshot may show only part of the paste. A line resembling
-// the message, even with spaces edited, needs evidence of the full text.
-// A collapsed paste label can only be checked against the snapshot.
-func partialPaste(before, pasted, text, line string) bool {
+// An early echo can be just the start of the message. Require both the
+// draft line and the full paste, including any wrapped rows. A collapsed
+// paste can instead supply a label that was not there before.
+func (d Draft) matchesPaste(before, pasted, text string) bool {
 	text = echoText(text)
-	if text == "" {
-		return true
+	if strings.TrimSpace(text) == "" {
+		return false
 	}
-	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
-	line = strings.TrimFunc(line, func(r rune) bool {
-		return unicode.IsSpace(r) || r >= 0x2500 && r <= 0x259f
-	})
-	return strings.Contains(compact(text), compact(line)) &&
-		pasteCount(pasted, text) <= pasteCount(before, text)
+	line := strings.TrimSpace(d.Line)
+	switch {
+	case pasteLabel.MatchString(line):
+		text = line
+	case pasteCard.MatchString(line) && strings.Count(pasted, line) >= strings.Count(before, line)+2:
+		// Oh My Pi shows the number on both the preview and the label.
+		text = line
+	case !strings.Contains(text, line):
+		// A continuation row can still have the left side of Grok's box.
+		if !strings.HasPrefix(strings.TrimSpace(d.Marker), "│") || !strings.Contains(text, strings.TrimSpace(strings.TrimPrefix(line, "│"))) {
+			return false
+		}
+	}
+	base := strings.Split(echoText(before), "\n")
+	rows := strings.Split(echoText(pasted), "\n")
+	return d.pasteCount(rows, text, base) > d.pasteCount(base, text, base)
 }
 
-// A gutter must span the whole message. The same glyph on just the
-// last few lines can be literal text, for example a pasted directory tree.
-func pasteCount(pane, text string) int {
-	rows := strings.Split(echoText(pane), "\n")
-	var boxed []string
-	var edge string
+var (
+	pasteLabel = regexp.MustCompile(`(?i)^\[paste(d)?\b[^\[\]\r\n]*\]$`)
+	pasteCard  = regexp.MustCompile(`^(📄|\x{F15C}|txt) #[1-9][0-9]*$`)
+)
+
+// Use the marker from the composer check. The same row can be "┃ a"
+// in pi and just "a" in an editor that draws a gutter on every line.
+func (d Draft) pasteCount(rows []string, text string, before []string) int {
+	marker := d.Marker
+	edge, rest, _ := strings.Cut(strings.TrimLeft(marker, " \t"), " ")
+	switch edge {
+	case "┃", "│", "▌":
+		marker = rest
+	default:
+		edge = ""
+	}
+	var block []string
 	n := 0
 	for i, row := range rows {
-		row = strings.TrimSpace(row)
-		left, _, _ := strings.Cut(row, " ")
-		if left != edge {
-			boxed, edge = boxed[:0], left
-		}
-		if left == "┃" || left == "│" || left == "▌" {
-			if left == "│" {
+		if edge != "" {
+			row = strings.TrimSpace(row)
+			if !strings.HasPrefix(row, edge) {
+				block = block[:0]
+				continue
+			}
+			if edge == "│" {
 				row = strings.TrimRight(strings.TrimSuffix(row, "│"), " ")
 			}
-			body := strings.TrimPrefix(strings.TrimPrefix(row, left), " ")
-			boxed = append(boxed, body)
+			row = strings.TrimPrefix(strings.TrimPrefix(row, edge), " ")
 		}
-		// A raw match must start above the gutter. Otherwise the
-		// gutter itself could supply a missing literal character.
-		raw := pasteRows(rows[:i+1], text)
-		if raw > len(boxed) || pasteRows(boxed, text) > 0 {
-			n++
+		block = append(block, row)
+		size := pasteRows(block, text, marker)
+		if size == 0 {
+			continue
 		}
+		// Without a first-row marker, a longer draft can end with
+		// the entire paste. Refuse a new row immediately above it.
+		if marker == "" {
+			above := i - size
+			for above >= 0 {
+				if r := strings.TrimSpace(rows[above]); r != "" && r != edge {
+					break
+				}
+				above--
+			}
+			if above >= 0 && !slices.Contains(before, rows[above]) {
+				continue
+			}
+		}
+		n++
 	}
 	return n
 }
@@ -366,16 +399,21 @@ func pasteCount(pane, text string) int {
 // of the pane, or zero. A continuation margin must be consistent after
 // accounting for the paste's own indentation. Within a row all spaces
 // matter. Only a row break can stand for a space or split a word.
-func pasteRows(rows []string, text string) int {
+func pasteRows(rows []string, text, marker string) int {
+	allowSpace := marker != "" && strings.TrimRight(marker, " \t\u00a0") == marker
 	margin := -1
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
-		if strings.HasSuffix(row, text) {
-			return len(rows) - i
+		if start, ok := strings.CutSuffix(row, text); ok {
+			// Some prompt rules include the separator. Others stop
+			// at the marker. Never absorb a second space as decoration.
+			if start == marker || allowSpace && (start == marker+" " || start == marker+"\u00a0") {
+				return len(rows) - i
+			}
 		}
 		body := strings.TrimLeft(row, " ")
 		head, ok := strings.CutSuffix(text, body)
-		if !ok {
+		if !ok || head == "" {
 			return 0
 		}
 		indent := len(row) - len(body)
@@ -413,7 +451,7 @@ func echoText(pane string) string {
 // Only allow a row seen before the paste, and the new blank directly
 // under the last row the paste changed. A matching tail alone could be
 // a draft with its first line deleted.
-func lineBreakScrolled(before, pasted, current, text, line string) bool {
+func (d Draft) lineBreakScrolled(before, pasted, current, text string) bool {
 	base := strings.Split(before, "\n")
 	old := strings.Split(pasted, "\n")
 	now := strings.Split(current, "\n")
@@ -426,13 +464,13 @@ func lineBreakScrolled(before, pasted, current, text, line string) bool {
 	}
 	return last > 0 && strings.TrimSpace(now[last]) == "" &&
 		slices.Equal(old[1:last+1], now[:last]) && slices.Equal(old[last+1:], now[last+1:]) &&
-		!partialPaste(before, strings.Join(old[1:last+1], "\n"), text, line)
+		d.matchesPaste(before, strings.Join(old[1:last+1], "\n"), text)
 }
 
 // With room below the composer, Enter can move its footer down a row.
 // The paste may already have moved that footer, so find it from the end.
 // A blank between two lines of the paste is an edit.
-func lineBreakAdded(before, pasted, current, text, line string) bool {
+func (d Draft) lineBreakAdded(before, pasted, current, text string) bool {
 	base := strings.Split(echoText(before), "\n")
 	old := strings.Split(echoText(pasted), "\n")
 	now := strings.Split(echoText(current), "\n")
@@ -445,7 +483,7 @@ func lineBreakAdded(before, pasted, current, text, line string) bool {
 	}
 	// A line shared by the message and the old footer is ambiguous.
 	return at > 0 && now[at] == "" && slices.Equal(old[:at], now[:at]) && slices.Equal(old[at:], now[at+1:]) &&
-		!partialPaste(before, strings.Join(old[:at], "\n"), text, line)
+		d.matchesPaste(before, strings.Join(old[:at], "\n"), text)
 }
 
 // remainingDraft waits for the composer to empty and returns a line
@@ -454,12 +492,12 @@ func lineBreakAdded(before, pasted, current, text, line string) bool {
 // it clears the composer, and an Enter pressed then lands on the empty
 // prompt that follows. A pane it cannot capture could be redrawing, so its
 // error is returned rather than taken for a still pane.
-func (d *Driver) remainingDraft(ctx context.Context, target string, drafted func() (Draft, error)) (string, error) {
+func (d *Driver) remainingDraft(ctx context.Context, target string, drafted func() (Draft, error)) (Draft, error) {
 	now := time.Now()
 	deadline, last := now.Add(submitWait), now.Add(submitCap)
 	pane, err := d.capturePlainContext(ctx, target)
 	if err != nil {
-		return "", err
+		return Draft{}, err
 	}
 	// psmux reports the caret on the row a tool is still painting, which can
 	// read as an empty composer for one frame, so an empty read must hold
@@ -468,26 +506,35 @@ func (d *Driver) remainingDraft(ctx context.Context, target string, drafted func
 	for {
 		typed, err := drafted()
 		if err != nil {
-			return "", err
+			return Draft{}, err
 		}
 		if typed.Line == "" && emptied {
-			return "", nil
+			return Draft{}, nil
 		}
 		emptied = typed.Line == ""
 		now = time.Now()
 		if !emptied && (now.After(deadline) || now.After(last)) {
-			return typed.Line, nil
+			// The last composer read must agree with the full-height pane
+			// we just saw. Do not add a round trip before the next Enter.
+			if echoText(typed.Pane) == echoText(pane) {
+				typed.Pane = pane
+				return typed, nil
+			}
+			if now.After(last) {
+				return Draft{}, fmt.Errorf("%w: the pane changed during the draft check", ErrUnsubmitted)
+			}
+			deadline = now.Add(submitWait)
 		}
 		timer := time.NewTimer(echoPoll)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return "", ctx.Err()
+			return Draft{}, ctx.Err()
 		case <-timer.C:
 		}
 		next, err := d.capturePlainContext(ctx, target)
 		if err != nil {
-			return "", err
+			return Draft{}, err
 		}
 		if next != pane {
 			pane, deadline = next, time.Now().Add(submitWait)

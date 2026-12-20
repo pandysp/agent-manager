@@ -260,12 +260,35 @@ func TestRetryAfterALineBreakScrollsThePane(t *testing.T) {
 	_, err := driver.SubmitTextContext(ctx, id, text, func() (Draft, error) {
 		pane, err := driver.CapturePane(id)
 		if strings.Contains(pane, "[Pasted text]") && !strings.Contains(pane, "accepted") {
-			return Draft{Pane: pane, Line: "[Pasted text]"}, err
+			return Draft{Pane: pane, Line: "[Pasted text]", Marker: "ready "}, err
 		}
 		return Draft{}, err
 	})
 	testenv.Must(t, err)
 	waitForPane(t, driver, id, "accepted")
+}
+
+// A turn can start after the last plain capture and before the composer
+// check. Give the editor time to clear without sending another Enter.
+func TestRetryWaitsForARedrawDuringTheFinalCheck(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	driver := requireTmux(t)
+	id := "redraw" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	testenv.Must(t, driver.Create(id, paneDir(), "printf 'ready'; exec cat", nil, 60, 12))
+	t.Cleanup(func() { driver.Kill(id) })
+	waitForPane(t, driver, id, "ready")
+	reads := 0
+	draft, err := driver.remainingDraft(t.Context(), PaneTarget(id), func() (Draft, error) {
+		reads++
+		if reads == 1 {
+			time.Sleep(submitWait)
+			return Draft{Pane: "working\n❯ first", Line: "first", Marker: "❯"}, nil
+		}
+		return Draft{}, nil
+	})
+	if err != nil || draft.Line != "" || reads != 3 {
+		t.Fatalf("draft %+v after %d reads: %v", draft, reads, err)
+	}
 }
 
 // A line already just above the pane does not prove a new scroll.
@@ -298,7 +321,9 @@ esac
 `
 			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
 			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
-			_, err := driver.SubmitTextContext(context.Background(), "x1", "first\nsecond", func() (Draft, error) { return Draft{Pane: "draft", Line: "draft"}, nil })
+			_, err := driver.SubmitTextContext(context.Background(), "x1", "first\nsecond", func() (Draft, error) {
+				return Draft{Pane: "first\nsecond\n\n\n", Line: "second"}, nil
+			})
 			if !errors.Is(err, ErrUnsubmitted) || fault == "unreadable" && !strings.Contains(err.Error(), "history unavailable") {
 				t.Fatalf("unverified scroll: %v", err)
 			}
@@ -312,21 +337,22 @@ esac
 }
 
 func TestRetryRejectsAnEditedDraftAfterAScroll(t *testing.T) {
+	draft := Draft{Line: "second", Marker: "❯"}
 	before := "earlier\n❯\n\nfooter\n"
 	paste := "earlier\n❯ first\nsecond\nfooter\n"
-	if !lineBreakScrolled(before, paste, "❯ first\nsecond\n\nfooter\n", "first\nsecond", "second") {
+	if !draft.lineBreakScrolled(before, paste, "❯ first\nsecond\n\nfooter\n", "first\nsecond") {
 		t.Fatal("missed a blank row under the paste")
 	}
-	if lineBreakScrolled(before, paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond", "second") {
+	if draft.lineBreakScrolled(before, paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond") {
 		t.Fatal("a separator between the echo and a new draft read as a line break under the paste")
 	}
-	if lineBreakScrolled(before, paste, "❯ first\nchanged\n\nfooter\n", "first\nsecond", "second") {
+	if draft.lineBreakScrolled(before, paste, "❯ first\nchanged\n\nfooter\n", "first\nsecond") {
 		t.Fatal("a changed line read as the paste")
 	}
-	if lineBreakScrolled("❯\n\nfooter\n", "❯ first\nsecond\nfooter\n", "second\n\nfooter\n", "first\nsecond", "second") {
+	if draft.lineBreakScrolled("❯\n\nfooter\n", "❯ first\nsecond\nfooter\n", "second\n\nfooter\n", "first\nsecond") {
 		t.Fatal("dropping the first line of the draft read as scrolling the transcript")
 	}
-	if lineBreakScrolled("earlier\n❯\nsecond\nfooter\n", paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond", "second") {
+	if draft.lineBreakScrolled("earlier\n❯\nsecond\nfooter\n", paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond") {
 		t.Fatal("the last line of the paste was mistaken for a footer")
 	}
 }
@@ -339,66 +365,101 @@ func TestRetryEchoIgnoresOnlyTerminalPadding(t *testing.T) {
 }
 
 func TestRetryKeepsInteriorBlankRows(t *testing.T) {
+	draft := Draft{Line: "second", Marker: "❯"}
 	before := "❯\nfooter\n\n\n\n"
 	pasted := "❯ first\nsecond\nfooter\n\n\n"
-	if !lineBreakAdded(before, pasted, "❯ first\nsecond\n\nfooter\n\n", "first\nsecond", "second") {
+	if !draft.lineBreakAdded(before, pasted, "❯ first\nsecond\n\nfooter\n\n", "first\nsecond") {
 		t.Fatal("missed a blank under the paste")
 	}
-	if lineBreakAdded(before, pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond", "second") {
+	if draft.lineBreakAdded(before, pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond") {
 		t.Fatal("an interior blank read as a line break under the paste")
 	}
-	if lineBreakAdded(before, pasted, "❯ first\nsecond\n\n\nfooter\n", "first\nsecond", "second") {
+	if draft.lineBreakAdded(before, pasted, "❯ first\nsecond\n\n\nfooter\n", "first\nsecond") {
 		t.Fatal("accepted more than one new blank")
 	}
-	if lineBreakAdded("❯\nsecond\nfooter\n\n\n", pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond", "second") {
+	if draft.lineBreakAdded("❯\nsecond\nfooter\n\n\n", pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond") {
 		t.Fatal("the last line of the paste was mistaken for a footer")
 	}
 }
 
 func TestRetryRecognizesContinuationMargins(t *testing.T) {
-	if !partialPaste("", "❯", "  \r\n", "a new draft") {
+	if (Draft{Line: "a new draft"}).matchesPaste("", "❯", "  \r\n") {
 		t.Fatal("terminal padding alone justified a retry")
 	}
 	const text = "first\nif ok:\n    run"
-	if partialPaste("", "> first\n   if ok:\n       run", text, "run") {
+	if !(Draft{Line: "run", Marker: ">"}).matchesPaste("", "> first\n   if ok:\n       run", text) {
 		t.Fatal("lost the paste's own indentation inside the composer margin")
 	}
-	if !partialPaste("", "> first\n   if ok:\n     run", text, "run") {
+	if (Draft{Line: "run", Marker: ">"}).matchesPaste("", "> first\n   if ok:\n     run", text) {
 		t.Fatal("accepted a change in indentation")
 	}
-	if partialPaste("", "❯ first  \nsecond", "first  \nsecond", "second") {
+	if !(Draft{Line: "second", Marker: "❯"}).matchesPaste("", "❯ first  \nsecond", "first  \nsecond") {
 		t.Fatal("terminal padding hid the complete paste")
 	}
-	if partialPaste("", "❯ first\nsecond", "first  \r\nsecond", "second") {
+	if !(Draft{Line: "second", Marker: "❯"}).matchesPaste("", "❯ first\nsecond", "first  \r\nsecond") {
 		t.Fatal("a trimmed Markdown line break hid the complete paste")
 	}
-	if partialPaste("", "┃ first\n┃\n┃ second", "first\n\nsecond", "second") {
+	if !(Draft{Line: "second", Marker: "┃"}).matchesPaste("", "┃ first\n┃\n┃ second", "first\n\nsecond") {
 		t.Fatal("lost the blank line of the paste")
 	}
 }
 
 func TestRetryKeepsLiteralBoxCharacters(t *testing.T) {
 	for _, tc := range []struct {
-		text, pane, line string
-		partial          bool
+		text, marker, pane, line string
+		match                    bool
 	}{
-		{"print ─", "❯ print ─", "print ─", false},
-		{"print ─", "❯ print", "print", true},
-		{"first\nprint ─", "┃ first\n┃ print ─", "print ─", false},
-		{"first ┃ value\nsecond", "┃ first ┃ value\n┃ second", "second", false},
-		{"first\n┃ second", "┃ first\n┃ ┃ second", "┃ second", false},
-		{"first\n┃ second", "┃ first\n┃ second", "second", true},
-		{"┃ first\nsecond", "┃ first\n┃ second", "second", true},
-		{"┃ first\nsecond", "┃ ┃ first\n┃ second", "second", false},
-		{"print │", "│ ❯ print ││", "print │", false},
-		{"first │ value\nsecond", "│ ❯ first │ value   │\n│   second   │", "second", false},
-		{"a\n┃ b\n┃ c", "❯ a\n┃ b\n┃ c", "┃ c", false},
-		{"a\n┃ b\n┃ c", "┃ a\n┃ b\n┃ c", "c", true},
-		{"a\n┃ b\n┃ c", "┃ a\n┃ ┃ b\n┃ ┃ c", "┃ c", false},
+		{"print ─", "❯", "❯ print ─", "print ─", true},
+		{"print ─", "❯", "❯ print", "print", false},
+		{"first\nprint ─", "┃", "┃ first\n┃ print ─", "print ─", true},
+		{"first ┃ value\nsecond", "┃", "┃ first ┃ value\n┃ second", "second", true},
+		{"first\n┃ second", "┃", "┃ first\n┃ ┃ second", "┃ second", true},
+		{"first\n┃ second", "┃", "┃ first\n┃ second", "second", false},
+		{"┃ first\nsecond", "┃", "┃ first\n┃ second", "second", false},
+		{"┃ first\nsecond", "┃", "┃ ┃ first\n┃ second", "second", true},
+		{"print │", "│ ❯", "│ ❯ print ││", "print │", true},
+		{"first │ value\nsecond", "│ ❯", "│ ❯ first │ value   │\n│   second   │", "second", true},
+		{"a\n┃ b\n┃ c", "❯", "❯ a\n┃ b\n┃ c", "┃ c", true},
+		{"a\n┃ b\n┃ c", "┃", "┃ a\n┃ b\n┃ c", "c", false},
+		{"a\n┃ b\n┃ c", "┃", "┃ a\n┃ ┃ b\n┃ ┃ c", "┃ c", true},
 	} {
-		if got := partialPaste("", tc.pane, tc.text, tc.line); got != tc.partial {
-			t.Errorf("partial paste of %q in %q = %v, want %v", tc.text, tc.pane, got, tc.partial)
+		if got := (Draft{Line: tc.line, Marker: tc.marker}).matchesPaste("", tc.pane, tc.text); got != tc.match {
+			t.Errorf("paste match of %q in %q = %v, want %v", tc.text, tc.pane, got, tc.match)
 		}
+	}
+}
+
+// An unmarked editor displays the literal bars. With a gutter the same
+// pane can mean that the first bar was deleted from each line.
+func TestRetryDistinguishesLiteralBarsFromAnEditorGutter(t *testing.T) {
+	const tree = "┃ a\n┃ b\n┃ c"
+	promptless := Draft{Line: "┃ c", Marker: ""}
+	if !promptless.matchesPaste("", tree, tree) {
+		t.Fatal("lost the literal bars in an unmarked editor")
+	}
+	if promptless.matchesPaste("", tree, "a\nb\nc") || promptless.matchesPaste("", "X"+tree, tree) {
+		t.Fatal("accepted an edit before the first Enter")
+	}
+	boxed := Draft{Line: "c", Marker: "┃"}
+	if boxed.matchesPaste("", tree, tree) || !boxed.matchesPaste("", tree, "a\nb\nc") {
+		t.Fatal("the gutter counted as draft text")
+	}
+}
+
+func TestRetryNeedsAFreshPasteLabel(t *testing.T) {
+	for _, label := range []string{"[Pasted text #1 +6 lines]", "[paste #1 +12 lines]", "[Pasted Text: 22 lines]", "[Pasted Content 1309 chars]"} {
+		draft := Draft{Line: label}
+		if !draft.matchesPaste("", label, "first") || draft.matchesPaste(label, label, "first") {
+			t.Errorf("wrong retry decision for %q", label)
+		}
+	}
+	for _, edit := range []string{"[TODO]", "[1, 2]", "X[Pasted text]", "📄 #1"} {
+		if (Draft{Line: edit}).matchesPaste("", edit, "first") {
+			t.Errorf("unexpected label %q", edit)
+		}
+	}
+	if !(Draft{Line: "📄 #1", Marker: "╰─"}).matchesPaste("", "╭── 📄 #1 ───╮\n╰─ 📄 #1", "first") {
+		t.Fatal("missed a paste with its preview")
 	}
 }
 
@@ -446,6 +507,9 @@ func TestRetryNeedsMoreThanTheMessageOpening(t *testing.T) {
 		{"early snapshot", "first command and more", "first\n\n\n", "first\n\n\n", false},
 		{"interior blank", "first\nsecond", "first\nsecond\n\n", "first\n\nsecond\n", false},
 		{"space edited before Enter", "first second", "firstsecond\n\n\n", "firstsecond\n\n\n", false},
+		{"new character", "first second", "first secondX\n\n\n", "first secondX\n\n\n", false},
+		{"prefix", "first second", "Xfirst second\n\n\n", "Xfirst second\n\n\n", false},
+		{"edited label", "first second", "[Pasted text]X\n\n\n", "[Pasted text]X\n\n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -484,19 +548,27 @@ esac
 
 func TestRetryRecognizesAWrappedPaste(t *testing.T) {
 	for _, tc := range []struct {
-		pane, line string
-		partial    bool
+		marker, pane, line string
+		match              bool
 	}{
-		{"┃ first\n┃ second", "second", false},
-		{"❯ first\n   second", "second", false},
-		{"❯ first  second", "first  second", true},
-		{"│ ❯ first  │\n│   sec  │", "│   sec", true},
-		{"▌ fir\n▌ st\n▌ second", "second", false},
-		{"┃ first\n┃", "┃", true},
-		{"❯ [Pasted text #1 +2 lines]", "[Pasted text #1 +2 lines]", false},
+		{"┃", "┃ first\n┃ second", "second", true},
+		{"❯", "❯ first\n   second", "second", true},
+		{"❯", "❯ first  second", "first  second", false},
+		{"❯", "❯ Xfirst\nsecond", "second", false},
+		{"❯", "❯\u00a0first\nsecond", "second", true},
+		{"❯", "❯  first\nsecond", "second", false},
+		{"> ", ">  first\nsecond", "second", false},
+		{"", "X\n\n[Pasted text]", "[Pasted text]", false},
+		{"┃", "┃ Xfirst\n┃ second", "second", false},
+		{"┃", "┃ X\n┃ [Pasted text]", "[Pasted text]", false},
+		{"", "X\n[Pasted text]", "[Pasted text]", false},
+		{"│ ❯", "│ ❯ first  │\n│   sec  │", "│   sec", false},
+		{"▌", "▌ fir\n▌ st\n▌ second", "second", true},
+		{"┃", "┃ first\n┃", "┃", false},
+		{"❯", "❯ [Pasted text #1 +2 lines]", "[Pasted text #1 +2 lines]", true},
 	} {
-		if got := partialPaste("", tc.pane, "first\nsecond", tc.line); got != tc.partial {
-			t.Errorf("partial paste in %q = %v, want %v", tc.pane, got, tc.partial)
+		if got := (Draft{Line: tc.line, Marker: tc.marker}).matchesPaste("", tc.pane, "first\nsecond"); got != tc.match {
+			t.Errorf("paste match in %q = %v, want %v", tc.pane, got, tc.match)
 		}
 	}
 }

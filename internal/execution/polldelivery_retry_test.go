@@ -66,17 +66,24 @@ func interceptDelivery(t *testing.T, poller *Runner, fault string) {
 }
 
 const slowSnapshot = "*'capture-pane -p -S -1 '*) exec sleep 10"
+const failedSnapshot = "*'capture-pane -p -S -1 '*) exit 1"
 
-// If the optional history read stalls, use the echo the composer already
-// reported. An unchanged collapsed paste still needs Enter a second time.
-func TestInboxRetriesACollapsedPasteAfterASlowSnapshot(t *testing.T) {
+// A failed optional history read still leaves the earlier echo. An
+// unchanged collapsed paste needs Enter a second time.
+func TestInboxRetriesACollapsedPasteWithoutASnapshot(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
+	t.Run("slow", func(t *testing.T) { checkCollapsedRetry(t, slowSnapshot) })
+	t.Run("unavailable", func(t *testing.T) { checkCollapsedRetry(t, failedSnapshot) })
+}
+
+func checkCollapsedRetry(t *testing.T, fault string) {
+	t.Helper()
 	m := buildModel(t)
 	sess := spawnedSession(t, m, "claude-plain")
 	sender := senderSession(t, m)
 	id := sendFrom(t, m, sender, sess.ID, "run tests")
 	pane := settledPane(t, m, sess.ID, "Try ")
-	interceptDelivery(t, m.poller, slowSnapshot)
+	interceptDelivery(t, m.poller, fault)
 	if _, err := m.poller.maybeDeliverInbox(sess, pane, status.Idle, true); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +101,7 @@ func TestInboxDoesNotSubmitTheNextDraft(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
 	t.Run("with snapshot", func(t *testing.T) { checkNewDraft(t, "") })
 	t.Run("slow snapshot", func(t *testing.T) { checkNewDraft(t, slowSnapshot) })
+	t.Run("failed snapshot", func(t *testing.T) { checkNewDraft(t, failedSnapshot) })
 }
 
 func checkNewDraft(t *testing.T, fault string) {

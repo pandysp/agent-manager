@@ -27,21 +27,22 @@ func HasTextBeforeCaret(engine *Engine, tool, row string, caretX int) bool {
 // two calls allow, sits on rows the capture left blank. styled is the pane
 // as captured, escapes included.
 func ComposerHoldsDraft(engine *Engine, tool, styled string, caretY int) bool {
-	return ComposerDraftLine(engine, tool, styled, caretY) != ""
+	line, _ := ComposerDraftLine(engine, tool, styled, caretY)
+	return line != ""
 }
 
-// ComposerDraftLine returns one line that proves the composer holds
-// text, without the prompt marker or border. A wrapped or scrolled
-// draft can have other lines outside the capture.
-func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) string {
+// ComposerDraftLine returns one line of draft text and the marker that
+// identifies the composer. The marker can be empty, as in pi, or include
+// a border. A wrapped draft can have other lines outside the capture.
+func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, marker string) {
 	tr, ok := engine.tools[tool]
 	if !ok {
-		return ""
+		return "", ""
 	}
 	pane := composerPane{engine: engine, tool: tool, styled: styled, rows: strings.Split(engine.Plain(tool, styled), "\n")}
 	rows := pane.rows
 	if caretY < 0 {
-		return ""
+		return "", ""
 	}
 	for caretY >= len(rows) {
 		rows = append(rows, "")
@@ -53,17 +54,17 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) string {
 	var draft string
 	for y := caretY; y >= 0; y-- {
 		row := rows[y]
-		if _, ok := engine.InputPrefix(tool, row); ok {
+		if prefix, ok := engine.InputPrefix(tool, row); ok {
 			if parked && !footer {
-				return ""
+				return "", ""
 			}
 			if draft == "" {
 				draft = pane.draftLine(y)
 			}
 			if draft == "" && y == caretY {
-				return pane.continuedDraft(y)
+				return pane.continuedDraft(y), prefix
 			}
-			return draft
+			return draft, prefix
 		}
 		if strings.TrimSpace(row) == "" {
 			continue
@@ -73,13 +74,13 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) string {
 			continue
 		}
 		if engine.MatchesActivityCutoff(tool, row) || (tr.chromeLine != nil && tr.chromeLine.MatchString(strings.TrimRight(row, " \t"))) {
-			return ""
+			return "", ""
 		}
 		if draft == "" {
 			draft = pane.draftLine(y)
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // composerPane is one captured pane, read for its composer.
