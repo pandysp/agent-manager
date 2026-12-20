@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/YoanWai/agent-manager/internal/status"
 )
 
 // A deferred launch note would start another turn. Like an inbox message
@@ -19,8 +21,9 @@ func (s *Store) ClaimPendingInput(sess Session, expected string) (bool, error) {
 	}
 	res, err := s.db.Exec(
 		`UPDATE sessions SET pending_claimed = 1
-		 WHERE id = ? AND pending_inputs = ? AND pending_claimed = 0 AND after_turn = '' AND agent_launched_at = ?`,
-		sess.ID, encoded, encodeTime(sess.AgentLaunchedAt))
+		 WHERE id = ? AND pending_inputs = ? AND pending_claimed = 0 AND agent_launched_at = ?
+		   AND after_turn = '' AND archived = 0 AND status != ?`,
+		sess.ID, encoded, encodeTime(sess.AgentLaunchedAt), status.Dead)
 	if err != nil {
 		return false, err
 	}

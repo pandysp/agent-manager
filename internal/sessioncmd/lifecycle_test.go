@@ -402,15 +402,45 @@ func TestOnlyRevivingTheSameConversationKeepsLaunchInput(t *testing.T) {
 	}
 }
 
+func TestFailedRestartLeavesLaunchInputForRevive(t *testing.T) {
+	h := newSessionHarness(t)
+	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "echoer", Prompt: "/review"})
+	testenv.Must(t, err)
+	waitForSessionOutput(t, h.sessions, h.caller.ID, created.ID, "/review")
+	before, err := h.store.Get(created.ID)
+	testenv.Must(t, err)
+	if len(before.PendingInputs) == 0 {
+		t.Fatal("wanted a deferred launch note")
+	}
+
+	runtime := harnessRuntime(t, h)
+	tool := runtime.Config.Tools[before.Tool]
+	tool.Command = "am-missing-restart-binary"
+	runtime.Config.Tools[before.Tool] = tool
+	owner, err := NewLifecycle(runtime)
+	testenv.Must(t, err)
+	if _, err := owner.Restart(before, PaneSize{}); err == nil || !strings.Contains(err.Error(), tool.Command) || h.driver.Exists(before.ID) {
+		t.Fatalf("restart with missing binary: %v", err)
+	}
+	if ok, err := h.store.ClaimPendingInput(before, before.PendingInputs[0]); err != nil || ok {
+		t.Fatalf("a stale poll claimed launch input after a failed restart: %v, %v", ok, err)
+	}
+	revived, err := owner.Revive(before, PaneSize{})
+	testenv.Must(t, err)
+	if !slices.Equal(revived.Session.PendingInputs, before.PendingInputs) || revived.Session.PendingInputClaimed {
+		t.Fatal("failed restart lost the launch input")
+	}
+}
+
 // The last screen is saved between reading the request and killing the
 // pane. A second manager must not launch into that gap.
 func TestEndHoldsTheSessionThroughTheKill(t *testing.T) {
 	for _, action := range []string{store.AfterTurnArchive, store.AfterTurnKill} {
 		t.Run(action, func(t *testing.T) {
 			h := newSessionHarness(t)
-			created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "reporter", Name: "alpha"})
+			created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Name: "alpha", Prompt: "ready"})
 			testenv.Must(t, err)
-			waitForSessionOutput(t, h.sessions, h.caller.ID, created.ID, "launched launch=0")
+			waitForSessionOutput(t, h.sessions, h.caller.ID, created.ID, "ready")
 			waitForAgentGone(t, h.driver, created.ID)
 			testenv.Must(t, h.store.RequestAfterTurn(created.ID, action, time.Now()))
 			testenv.Must(t, h.store.UpdateStatus(created.ID, status.Finished))
