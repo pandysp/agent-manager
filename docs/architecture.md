@@ -201,14 +201,14 @@ waiting, drops the jobs that never started, and the manager exits non-zero
 naming each as "never started" or "was still running". Shutdown then waits at
 most five seconds (`effectStopWait`) for begun effects and reports the same way.
 
-**Automatic delivery is at most once.** The poller's inbox and pending-input
-delivery (`internal/execution/polldelivery.go`) claims a row with a
-compare-and-set before the paste and records it delivered, unsubmitted or
-dropped after. Before retrying Enter, the driver compares the pane with
-the one just before the first Enter. It ignores terminal padding but
-keeps interior blank lines. Some tools take Enter as a line break under
-the paste. On the first retry the driver allows one new blank there if
-the footer moved down or a transcript row moved into scrollback.
+**Automatic delivery is at most once.** The poller claims each inbox
+message or pending input with a compare-and-set before the paste
+(`internal/execution/polldelivery.go`). Before retrying Enter, the driver
+compares the pane with the one just before the first Enter. It ignores
+terminal padding but keeps interior blank lines. Some tools take Enter as
+a line break under the paste. On the first retry the driver allows one
+new blank there if the footer moved down or a transcript row moved into
+scrollback.
 
 The extra capture has a deadline and is skipped if the first Enter needs
 the remaining time. If it times out, the earlier pane that showed the
@@ -216,13 +216,18 @@ composer fill must still match, with no exception for a new line break.
 Either capture can show a paste still being drawn. If a line resembles
 part of the message, even with spaces edited, the full message must
 have appeared before Enter. Only row breaks allow wrapping. Spaces
-inside each row and literal box characters matter. A repeated gutter
-and a consistent continuation margin belong to the display. A collapsed
-paste label can still match. A uniform change in indentation can look
-like a margin. Identical renderings cannot be told apart.
+inside each row and literal box characters matter. The driver ignores
+line-end padding on both sides. A gutter must span the whole message.
+A collapsed paste label can still match. A uniform change in indentation
+or a bar on every line can look like the editor’s margin. Identical
+renderings cannot be told apart.
 
-If the driver reports a timeout during the paste or cannot confirm a
-submission, the poller records it as unsubmitted without pasting again.
+If an inbox paste times out in flight or the driver cannot confirm its
+submission, the poller records the message as unsubmitted. A pending
+input has no inbox receipt. If Enter went through but confirmation
+failed, the poller consumes the input and returns the error. An earlier
+failure leaves the claim for the next poll to skip. Neither path repeats
+the paste.
 
 Text still in the composer holds the queue. The gate reads the composer
 from one capture that carries the caret (`tmux.CaretFrame`).

@@ -320,6 +320,10 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 // the message, even with spaces edited, needs evidence of the full text.
 // A collapsed paste label can only be checked against the snapshot.
 func partialPaste(before, pasted, text, line string) bool {
+	text = echoText(text)
+	if text == "" {
+		return true
+	}
 	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
 	line = strings.TrimFunc(line, func(r rune) bool {
 		return unicode.IsSpace(r) || r >= 0x2500 && r <= 0x259f
@@ -328,51 +332,51 @@ func partialPaste(before, pasted, text, line string) bool {
 		pasteCount(pasted, text) <= pasteCount(before, text)
 }
 
-// Count the complete copies ending on a visible row, with the prompt
-// or earlier terminal output allowed before the start of the paste.
+// A gutter must span the whole message. The same glyph on just the
+// last few lines can be literal text, for example a pasted directory tree.
 func pasteCount(pane, text string) int {
-	rows := strings.Split(pane, "\n")
+	rows := strings.Split(echoText(pane), "\n")
+	var boxed []string
+	var edge string
 	n := 0
-	edge := func(row string) string {
-		left, _, _ := strings.Cut(strings.TrimSpace(row), " ")
-		return left
-	}
-	var last string
 	for i, row := range rows {
-		row = strings.TrimRight(row, " \r")
-		left := edge(row)
-		// Remove one repeated gutter, including on the first row.
-		// The same glyph in the body of the message is literal.
-		if left == "│" {
-			row = strings.TrimRight(strings.TrimSuffix(row, "│"), " ")
+		row = strings.TrimSpace(row)
+		left, _, _ := strings.Cut(row, " ")
+		if left != edge {
+			boxed, edge = boxed[:0], left
 		}
 		if left == "┃" || left == "│" || left == "▌" {
-			if left == last || i+1 < len(rows) && left == edge(rows[i+1]) {
-				row = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(row), left), " ")
+			if left == "│" {
+				row = strings.TrimRight(strings.TrimSuffix(row, "│"), " ")
 			}
+			body := strings.TrimPrefix(strings.TrimPrefix(row, left), " ")
+			boxed = append(boxed, body)
 		}
-		last, rows[i] = left, row
-		if endsWithPaste(rows[:i+1], text) {
+		// A raw match must start above the gutter. Otherwise the
+		// gutter itself could supply a missing literal character.
+		raw := pasteRows(rows[:i+1], text)
+		if raw > len(boxed) || pasteRows(boxed, text) > 0 {
 			n++
 		}
 	}
 	return n
 }
 
-// Within a row all spaces matter. A tool can indent continuation rows,
-// but that margin must be consistent after accounting for the paste's
-// own indentation. Only a row break can stand for a space or split a word.
-func endsWithPaste(rows []string, text string) bool {
+// pasteRows returns the number of rows the paste occupies at the end
+// of the pane, or zero. A continuation margin must be consistent after
+// accounting for the paste's own indentation. Within a row all spaces
+// matter. Only a row break can stand for a space or split a word.
+func pasteRows(rows []string, text string) int {
 	margin := -1
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
 		if strings.HasSuffix(row, text) {
-			return true
+			return len(rows) - i
 		}
 		body := strings.TrimLeft(row, " ")
 		head, ok := strings.CutSuffix(text, body)
 		if !ok {
-			return false
+			return 0
 		}
 		indent := len(row) - len(body)
 		unpadded := strings.TrimRight(head, " ")
@@ -380,18 +384,18 @@ func endsWithPaste(rows []string, text string) bool {
 			text = prefix
 			indent -= len(head) - len(unpadded)
 		} else if body == "" {
-			return false
+			return 0
 		} else {
 			text = strings.TrimSuffix(head, " ")
 		}
 		if body != "" {
 			if indent < 0 || margin >= 0 && margin != indent {
-				return false
+				return 0
 			}
 			margin = indent
 		}
 	}
-	return false
+	return 0
 }
 
 // A styled capture can keep background padding that a plain capture

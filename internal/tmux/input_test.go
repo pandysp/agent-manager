@@ -356,12 +356,21 @@ func TestRetryKeepsInteriorBlankRows(t *testing.T) {
 }
 
 func TestRetryRecognizesContinuationMargins(t *testing.T) {
+	if !partialPaste("", "❯", "  \r\n", "a new draft") {
+		t.Fatal("terminal padding alone justified a retry")
+	}
 	const text = "first\nif ok:\n    run"
 	if partialPaste("", "> first\n   if ok:\n       run", text, "run") {
 		t.Fatal("lost the paste's own indentation inside the composer margin")
 	}
 	if !partialPaste("", "> first\n   if ok:\n     run", text, "run") {
 		t.Fatal("accepted a change in indentation")
+	}
+	if partialPaste("", "❯ first  \nsecond", "first  \nsecond", "second") {
+		t.Fatal("terminal padding hid the complete paste")
+	}
+	if partialPaste("", "❯ first\nsecond", "first  \r\nsecond", "second") {
+		t.Fatal("a trimmed Markdown line break hid the complete paste")
 	}
 	if partialPaste("", "┃ first\n┃\n┃ second", "first\n\nsecond", "second") {
 		t.Fatal("lost the blank line of the paste")
@@ -383,6 +392,9 @@ func TestRetryKeepsLiteralBoxCharacters(t *testing.T) {
 		{"┃ first\nsecond", "┃ ┃ first\n┃ second", "second", false},
 		{"print │", "│ ❯ print ││", "print │", false},
 		{"first │ value\nsecond", "│ ❯ first │ value   │\n│   second   │", "second", false},
+		{"a\n┃ b\n┃ c", "❯ a\n┃ b\n┃ c", "┃ c", false},
+		{"a\n┃ b\n┃ c", "┃ a\n┃ b\n┃ c", "c", true},
+		{"a\n┃ b\n┃ c", "┃ a\n┃ ┃ b\n┃ ┃ c", "┃ c", false},
 	} {
 		if got := partialPaste("", tc.pane, tc.text, tc.line); got != tc.partial {
 			t.Errorf("partial paste of %q in %q = %v, want %v", tc.text, tc.pane, got, tc.partial)
