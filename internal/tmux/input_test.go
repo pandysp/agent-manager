@@ -221,6 +221,47 @@ func TestSubmitTextLeavesAGapBetweenThePasteAndTheEnter(t *testing.T) {
 	}
 }
 
+// A line break in a full pane scrolls the top transcript row into
+// history. The second Enter should still submit the same paste.
+func TestRetryAfterALineBreakScrollsThePane(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	driver := requireTmux(t)
+	id := "scroll" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	text := "run the tests"
+	readKey := "dd bs=1 count=1 >/dev/null 2>&1; "
+	command := "stty raw -echo; printf '\\033[?2004h'; i=0; while [ $i -lt 32 ]; do printf 'row %s\\r\\n' \"$i\"; i=$((i+1)); done; " +
+		"printf 'ready '; dd bs=1 count=" + strconv.Itoa(len("\x1b[200~"+text+"\x1b[201~")) + " >/dev/null 2>&1; " +
+		"printf '[Pasted text]'; " + readKey + "printf '\\r\\n'; " + readKey + "printf 'accepted'; exec cat"
+	testenv.Must(t, driver.Create(id, paneDir(), command, nil, 60, 12))
+	t.Cleanup(func() { driver.Kill(id) })
+	waitForPane(t, driver, id, "ready")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := driver.SubmitTextContext(ctx, id, text, func() (bool, error) {
+		pane, err := driver.CapturePane(id)
+		return strings.Contains(pane, "[Pasted text]") && !strings.Contains(pane, "accepted"), err
+	})
+	testenv.Must(t, err)
+	waitForPane(t, driver, id, "accepted")
+}
+
+func TestRetryRejectsAnEditedDraftAfterAScroll(t *testing.T) {
+	before := "earlier\n❯\n\nfooter\n"
+	paste := "earlier\n❯ first\nsecond\nfooter\n"
+	if !lineBreakScrolled(before, paste, "❯ first\nsecond\n\nfooter\n") {
+		t.Fatal("missed a blank row under the paste")
+	}
+	if lineBreakScrolled(before, paste, "❯ first\n\nsecond\nfooter\n") {
+		t.Fatal("a separator between the echo and a new draft read as a line break under the paste")
+	}
+	if lineBreakScrolled(before, paste, "❯ first\nchanged\n\nfooter\n") {
+		t.Fatal("a changed line read as the paste")
+	}
+	if lineBreakScrolled("❯\n\nfooter\n", "❯ first\nsecond\nfooter\n", "second\n\nfooter\n") {
+		t.Fatal("dropping the first line of the draft read as scrolling the transcript")
+	}
+}
+
 func TestRetryIgnoresBlankRowsButKeepsDraftSpacing(t *testing.T) {
 	got := nonemptyLines("❯ one  two\r\n  \r\n\r\n─────\r\n")
 	if !slices.Equal(got, []string{"❯ one  two\r", "─────\r"}) {

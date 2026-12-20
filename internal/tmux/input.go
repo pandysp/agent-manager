@@ -204,12 +204,11 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	}
 	// After Enter, a nonempty composer can already hold the user's next
 	// draft. Keep what the pane actually drew, including collapsed pastes.
-	var pasted []string
+	var pasted string
 	if drafted != nil && captureErr == nil {
-		var drawn string
-		drawn, captureErr = d.retrySnapshot(ctx, target)
-		if lines := nonemptyLines(drawn); captureErr == nil && !slices.Equal(lines, nonemptyLines(before)) {
-			pasted = lines
+		pasted, captureErr = d.retrySnapshot(ctx, target)
+		if captureErr != nil || slices.Equal(nonemptyLines(pasted), nonemptyLines(before)) {
+			pasted = ""
 		}
 	}
 	_, err = d.runContextStarted(ctx, func() { result.Phase = SendPhaseSubmitStarted }, "send-keys", "-t", target, "Enter")
@@ -221,7 +220,7 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 		return result, nil
 	}
 	// Only retries need the extra capture. A single Enter can still succeed.
-	if err := d.confirmSubmit(ctx, target, pasted, drafted); err != nil {
+	if err := d.confirmSubmit(ctx, target, before, pasted, drafted); err != nil {
 		return result, errors.Join(err, captureErr)
 	}
 	return result, nil
@@ -249,13 +248,13 @@ func (d *Driver) retrySnapshot(ctx context.Context, target string) (string, erro
 
 // Retry only while the pane still shows the paste as it was drawn
 // before the first Enter. Occupancy alone cannot identify the paste.
-func (d *Driver) confirmSubmit(ctx context.Context, target string, pasted []string, drafted func() (bool, error)) error {
+func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted string, drafted func() (bool, error)) error {
 	for try := 1; ; try++ {
 		cleared, err := d.composerCleared(ctx, target, drafted)
 		if err != nil || cleared {
 			return err
 		}
-		if try == submitTries || len(pasted) == 0 {
+		if try == submitTries || pasted == "" {
 			return ErrUnsubmitted
 		}
 		// Read again after the last composer check, which can itself
@@ -264,13 +263,44 @@ func (d *Driver) confirmSubmit(ctx context.Context, target string, pasted []stri
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(nonemptyLines(current), pasted) {
-			return fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
+		if !slices.Equal(nonemptyLines(current), nonemptyLines(pasted)) {
+			changed := fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
+			if try != 1 || !lineBreakScrolled(before, pasted, current) {
+				return changed
+			}
+			// Prove that the missing row really scrolled into history.
+			expanded, err := d.runContext(ctx, "capture-pane", "-p", "-S", "-1", "-t", target)
+			if err != nil {
+				return err
+			}
+			first, _, _ := strings.Cut(pasted, "\n")
+			if expanded != first+"\n"+current {
+				return changed
+			}
 		}
 		if _, err := d.runContext(ctx, "send-keys", "-t", target, "Enter"); err != nil {
 			return err
 		}
 	}
+}
+
+// A line break in a full pane scrolls one transcript row off the top.
+// Only allow a row seen before the paste, and the new blank directly
+// under the last row the paste changed. A matching tail alone could be
+// a draft with its first line deleted.
+func lineBreakScrolled(before, pasted, current string) bool {
+	base := strings.Split(before, "\n")
+	old := strings.Split(pasted, "\n")
+	now := strings.Split(current, "\n")
+	if len(base) != len(old) || len(now) != len(old) || !slices.Contains(base, old[0]) {
+		return false
+	}
+	last := len(old) - 1
+	for last > 0 && base[last] == old[last] {
+		last--
+	}
+	return last > 0 && strings.TrimSpace(now[last]) == "" &&
+		slices.Equal(old[1:last+1], now[:last]) && slices.Equal(old[last+1:], now[last+1:])
 }
 
 // Gemini and Hermes can take Enter as a line break under the paste.
