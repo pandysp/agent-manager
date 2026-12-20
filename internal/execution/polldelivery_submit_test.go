@@ -126,6 +126,30 @@ func TestInboxSettlesASubmittedMessageWhileAnEndIsPending(t *testing.T) {
 	}
 }
 
+// The session was listed before the end request. A refused claim must
+// leave the last submit report for the send that follows cancellation.
+func TestRefusedClaimPreservesTheSubmitReport(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	m := buildModel(t)
+	sess := restingHookedSession(t, m, "claude-fast-hook")
+	sender := senderSession(t, m)
+	id := sendFrom(t, m, sender, sess.ID, "BLOCKME rebase on main")
+	pane, err := m.tmux.CapturePane(sess.ID)
+	testenv.Must(t, err)
+	writeHookStatus(t, m, sess.ID, hooks.Submitted)
+	testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnKill, time.Now()))
+	if sent, err := m.poller.maybeDeliverInbox(sess, pane, status.Idle, true); sent || err != nil {
+		t.Fatalf("delivery during end = %v, %v", sent, err)
+	}
+	if report, ok := m.hooks.Read(sess.ID); !ok || report.State != hooks.Submitted {
+		t.Fatal("a refused claim cleared the previous submit report")
+	}
+	testenv.Must(t, m.store.ClearAfterTurn(sess.ID))
+	if seen := pollMessage(t, m, sess.ID, sender, id, "unsubmitted"); slices.Contains(seen, "delivered") {
+		t.Fatalf("a blocked prompt read delivered after cancel: %v", seen)
+	}
+}
+
 // With no hook of the user's in the way the turn reports at once, and the
 // message is delivered without ever reading unsubmitted.
 func TestInboxDeliversAMessageAFastSubmitHookPasses(t *testing.T) {

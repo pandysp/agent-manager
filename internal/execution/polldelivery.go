@@ -181,21 +181,20 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 		}
 		return false, fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
 	}
-	// Leave the submit hook alone when no new message can go in.
-	if sess.AfterTurn != "" {
-		return false, nil
-	}
 	typing, err := p.promptCarriesTypedText(sess)
 	if err != nil || typing {
 		return false, err
 	}
-	before, reporting, err := p.submitBaseline(sess)
-	if err != nil {
-		return false, err
-	}
-	claimed, err := p.store.ClaimMessage(msg.ID, time.Now())
+	claimedAt := time.Now()
+	claimed, err := p.store.ClaimMessage(msg.ID, claimedAt)
 	if err != nil || !claimed {
 		return false, err
+	}
+	// Only the winning sender may clear a submit report. A refused claim
+	// needs that evidence when the session can take messages again.
+	before, reporting, err := p.submitBaseline(sess)
+	if err != nil {
+		return false, errors.Join(err, p.store.ReleaseUnsentClaim(msg.ID, claimedAt))
 	}
 	// The claim already keeps this message from being typed again, so
 	// recording the drop is the only thing that stops its sender being told

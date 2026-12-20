@@ -104,6 +104,24 @@ func TestStaleInflightClaimIsRetiredNotRedelivered(t *testing.T) {
 	}
 }
 
+func TestReleaseUnsentClaimLeavesALaterClaimAlone(t *testing.T) {
+	st := openTwoManagerStore(t)
+	first := time.Now()
+	id, err := st.Enqueue(message("next task", first), DefaultInboxLimits)
+	testenv.Must(t, err)
+	claim := func(at time.Time, want bool) {
+		t.Helper()
+		if got, err := st.ClaimMessage(id, at); err != nil || got != want {
+			t.Fatalf("claim = %v, %v, want %v", got, err, want)
+		}
+	}
+	claim(first, true)
+	testenv.Must(t, st.ReleaseUnsentClaim(id, first))
+	claim(first.Add(time.Second), true)
+	testenv.Must(t, st.ReleaseUnsentClaim(id, first))
+	claim(first.Add(2*time.Second), false)
+}
+
 func TestClaimMessageIsSingleWinnerUnderConcurrentClaims(t *testing.T) {
 	st := openTwoManagerStore(t)
 	var seq int

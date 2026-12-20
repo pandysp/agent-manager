@@ -240,6 +240,15 @@ func (s *Store) ClaimMessage(id int64, at time.Time) (bool, error) {
 	return affected == 1, err
 }
 
+// ReleaseUnsentClaim returns a message to the queue only if preparation
+// failed before any paste was attempted. Never release a later claim.
+func (s *Store) ReleaseUnsentClaim(id int64, claimedAt time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE session_inbox SET claimed_at = 0 WHERE id = ? AND claimed_at = ? AND delivered_at = 0`,
+		id, encodeTime(claimedAt))
+	return err
+}
+
 // MarkSubmitted records a claimed message sent with Enter to a recipient
 // that reports its turns, which may still turn it away. It is stamped
 // delivered as well, at the time it was sent: that is how a manager from
