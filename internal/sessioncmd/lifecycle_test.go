@@ -352,6 +352,44 @@ func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	}
 }
 
+// The last screen is saved between reading the request and killing the
+// pane. A second manager must not launch into that gap.
+func TestEndHoldsTheSessionThroughTheKill(t *testing.T) {
+	for _, action := range []string{store.AfterTurnArchive, store.AfterTurnKill} {
+		t.Run(action, func(t *testing.T) {
+			h := newSessionHarness(t)
+			created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "reporter", Name: "alpha"})
+			testenv.Must(t, err)
+			waitForSessionOutput(t, h.sessions, h.caller.ID, created.ID, "launched launch=0")
+			waitForAgentGone(t, h.driver, created.ID)
+			testenv.Must(t, h.store.RequestAfterTurn(created.ID, action, time.Now()))
+			testenv.Must(t, h.store.UpdateStatus(created.ID, status.Finished))
+			other, err := NewLifecycle(harnessRuntime(t, h))
+			testenv.Must(t, err)
+			runtime := harnessRuntime(t, h)
+			attempted := false
+			runtime.Snapshot = func(id, pane string) error {
+				attempted = true
+				// Revive opens another store, as the CLI does.
+				if _, err := h.sessions.Revive(h.caller.ID, id); !errors.Is(err, store.ErrRunBusy) {
+					t.Fatalf("revive during end: %v", err)
+				}
+				if _, err := other.Restart(store.Session{ID: id}, PaneSize{}); !errors.Is(err, store.ErrRunBusy) {
+					t.Fatalf("restart during end: %v", err)
+				}
+				return h.store.SetSnapshot(id, pane)
+			}
+			owner, err := NewLifecycle(runtime)
+			testenv.Must(t, err)
+			ended, err := owner.EndAfterTurn(created.ID)
+			testenv.Must(t, err)
+			if !attempted || ended.Action != action || h.driver.Exists(created.ID) {
+				t.Fatalf("end with a competing launch: attempted=%v, action=%q", attempted, ended.Action)
+			}
+		})
+	}
+}
+
 func TestLifecycleEndAfterTurnIgnoresARequestFromThePreviousRun(t *testing.T) {
 	h := newSessionHarness(t)
 	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "resting", Name: "alpha"})
@@ -361,6 +399,14 @@ func TestLifecycleEndAfterTurnIgnoresARequestFromThePreviousRun(t *testing.T) {
 	testenv.Must(t, h.store.RequestAfterTurn(created.ID, store.AfterTurnKill, time.Now()))
 	row, err := h.store.Get(created.ID)
 	testenv.Must(t, err)
+	release, err := h.store.LockSessionRun(row.ID)
+	testenv.Must(t, err)
+	testenv.Must(t, h.store.UpdateStatus(created.ID, status.Idle))
+	result, err := lifecycle.EndAfterTurn(created.ID)
+	release()
+	if err != nil || result.Action != "" || !h.driver.Exists(created.ID) {
+		t.Fatalf("end during restart = %+v, %v", result, err)
+	}
 	_, err = lifecycle.Restart(row, PaneSize{Width: 80, Height: 24})
 	testenv.Must(t, err)
 	testenv.Must(t, h.store.UpdateStatus(created.ID, status.Idle))

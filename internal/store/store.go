@@ -61,6 +61,27 @@ func Open(path string) (*Store, error) {
 	return store, nil
 }
 
+// ErrRunBusy means another manager is already ending or relaunching the session.
+var ErrRunBusy = errors.New("already ending or restarting, try again")
+
+// LockSessionRun serializes an end with a restart, revive or restore, even
+// from a separate CLI process. Keep a stable file per session: unlinking
+// a lock can let the next caller lock a different file under the same name.
+func (s *Store) LockSessionRun(id string) (func(), error) {
+	dir := s.path + ".locks"
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	release, acquired, err := TryProfileLock(filepath.Join(dir, fmt.Sprintf("run-%x", id)))
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, fmt.Errorf("session %s: %w", id, ErrRunBusy)
+	}
+	return release, nil
+}
+
 // restrictToOwner keeps the database readable by this user alone, since
 // environment profiles store tokens in it. SQLite gives its WAL and shared
 // memory files the database's own mode, so creating it 0600 covers them; a

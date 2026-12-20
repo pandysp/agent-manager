@@ -1,11 +1,30 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/YoanWai/agent-manager/internal/testenv"
 )
+
+func TestAfterTurnErrorsReachTheCaller(t *testing.T) {
+	st := newTestStore(t)
+	missing := Session{ID: "gone"}
+	if _, err := st.CompleteAfterTurn(missing); !errors.Is(err, ErrSessionGone) {
+		t.Fatalf("completing a deleted session: %v", err)
+	}
+	if err := st.ClearStaleAfterTurn(missing); !errors.Is(err, ErrSessionGone) {
+		t.Fatalf("clearing a deleted session: %v", err)
+	}
+	testenv.Must(t, st.Close())
+	if _, err := st.CompleteAfterTurn(missing); err == nil || errors.Is(err, ErrSessionGone) {
+		t.Fatalf("completing on a closed store: %v", err)
+	}
+	if err := st.ClearStaleAfterTurn(missing); err == nil || errors.Is(err, ErrSessionGone) {
+		t.Fatalf("clearing on a closed store: %v", err)
+	}
+}
 
 func TestCompleteAfterTurnOnlyRetiresTheEndedLaunch(t *testing.T) {
 	for name, restarted := range map[string]bool{"same run": false, "new run": true} {

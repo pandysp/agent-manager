@@ -9,6 +9,16 @@ import (
 	"github.com/YoanWai/agent-manager/internal/testenv"
 )
 
+func TestSessionRunLockLeavesOtherSessionsFree(t *testing.T) {
+	st := newTestStore(t)
+	release, err := st.LockSessionRun("first")
+	testenv.Must(t, err)
+	defer release()
+	other, err := st.LockSessionRun("second")
+	testenv.Must(t, err)
+	other()
+}
+
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
