@@ -52,8 +52,7 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 		}
 		return false, nil
 	}
-	// A session that asked to end after its turn gets no new one.
-	if sess.AfterTurn != "" || !agentAlive {
+	if !agentAlive {
 		return false, nil
 	}
 	clean := ansi.Strip(pane)
@@ -181,11 +180,6 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 			return false, err
 		}
 		return false, fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
-	}
-	// A session that asked to end after its turn gets no new one: the end
-	// acts on this rest, and the message waits where its sender sees it held.
-	if sess.AfterTurn != "" {
-		return false, nil
 	}
 	typing, err := p.promptCarriesTypedText(sess)
 	if err != nil || typing {

@@ -704,6 +704,11 @@ func TestNewEngineBadPattern(t *testing.T) {
 	if _, err := NewEngine(cfg); err == nil {
 		t.Fatal("expected error for invalid limit_line regex")
 	}
+
+	cfg.Tools["bad"] = config.Tool{ReplyQuestion: "("}
+	if _, err := NewEngine(cfg); err == nil {
+		t.Fatal("expected error for invalid reply_question regex")
+	}
 }
 
 func TestNewEngineRejectsDialogQuestionWithoutAGroup(t *testing.T) {
