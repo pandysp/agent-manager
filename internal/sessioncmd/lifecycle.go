@@ -524,6 +524,10 @@ func (l *Lifecycle) SetArchivedForSession(callerID, targetID string, archived bo
 // ArchiveForHuman preserves the interactive action: capture every live pane
 // before ending any of them, then archive the selected rows or group.
 func (l *Lifecycle) ArchiveForHuman(selection ArchiveSelection) (ArchiveResult, error) {
+	return l.archive(selection, "")
+}
+
+func (l *Lifecycle) archive(selection ArchiveSelection, requesterID string) (ArchiveResult, error) {
 	partial := func(sessions []store.Session, archived bool) ArchiveResult {
 		return ArchiveResult{Sessions: sessions, GroupPath: selection.GroupPath, Archived: archived, GroupChanged: archived && selection.GroupPath != ""}
 	}
@@ -568,9 +572,9 @@ func (l *Lifecycle) ArchiveForHuman(selection ArchiveSelection) (ArchiveResult, 
 		l.emitGroupChange(selection.GroupPath, before, beforeErr, true, selection.Reason, archived)
 	} else {
 		for i, sess := range archived {
-			if selection.Reason == lifecyclehook.ReasonAfterTurn && sess.AfterTurn == store.AfterTurnArchive {
-				// Archived rows leave the poller. Retire this run's launch
-				// input in the write that takes the row out of circulation.
+			if requesterID != "" && sess.ID == requesterID {
+				// Only the requester ends its own run. A child can still
+				// carry a request from a previous launch.
 				ended, err := l.runtime.Store.CompleteAfterTurn(sess)
 				if err != nil {
 					return partial(archived, false), err
@@ -788,6 +792,12 @@ func (l *Lifecycle) EndAfterTurn(id string) (EndAfterTurnResult, error) {
 	if sess.AfterTurn == "" || sess.StaleAfterTurn() || !slices.Contains(status.Resting, sess.Status) {
 		return EndAfterTurnResult{}, nil
 	}
+	// The poll's notification can outlive a cancel and a fresh request.
+	// Keep the report until the poller settles any intervening send.
+	head, queued, err := l.runtime.Store.HeadMessage(id)
+	if err != nil || (queued && !head.ClaimedAt.IsZero()) {
+		return EndAfterTurnResult{}, err
+	}
 	children, err := l.runtime.Store.Children(sess.ID)
 	if err != nil {
 		return EndAfterTurnResult{}, err
@@ -795,7 +805,7 @@ func (l *Lifecycle) EndAfterTurn(id string) (EndAfterTurnResult, error) {
 	sessions := append([]store.Session{sess}, children...)
 	result := EndAfterTurnResult{Action: sess.AfterTurn}
 	if sess.AfterTurn == store.AfterTurnArchive {
-		archived, err := l.ArchiveForHuman(ArchiveSelection{Sessions: sessions, Reason: lifecyclehook.ReasonAfterTurn})
+		archived, err := l.archive(ArchiveSelection{Sessions: sessions, Reason: lifecyclehook.ReasonAfterTurn}, sess.ID)
 		if err != nil {
 			return EndAfterTurnResult{}, err
 		}

@@ -153,6 +153,20 @@ func inboxDeliverable(derived string) bool {
 	return derived == status.Idle || derived == status.Finished || derived == status.Waiting
 }
 
+// The other manager may be between Enter and recording the submit.
+// Once its claim expires we can't tell what reached the pane, so retire
+// only that claim and never risk typing the same instruction twice.
+func (p *Runner) reconcileInboxClaim(sess store.Session, msg store.InboxMessage) error {
+	if time.Since(msg.ClaimedAt) < inboxClaimGrace {
+		return nil
+	}
+	dropped, err := p.store.DropAbandonedClaim(msg.ID, msg.ClaimedAt, time.Now())
+	if err != nil || !dropped {
+		return err
+	}
+	return fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
+}
+
 // maybeDeliverInbox types one queued message into a session that is at
 // rest. The activity region alone is not enough of a gate: several tools
 // keep their input line drawn underneath an approval dialog, so a message
@@ -180,17 +194,8 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	if p.engine.TypingHold(sess.Tool, clean) != "" {
 		return false, nil
 	}
-	// A claim this old with no delivery means the manager died between the
-	// claim and the send. Whether it reached the pane is unknowable, so it
-	// is retired rather than risking the same instruction twice.
 	if !msg.ClaimedAt.IsZero() {
-		if time.Since(msg.ClaimedAt) < inboxClaimGrace {
-			return false, nil
-		}
-		if err := p.store.MarkDropped(msg.ID, time.Now()); err != nil {
-			return false, err
-		}
-		return false, fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
+		return false, p.reconcileInboxClaim(sess, msg)
 	}
 	typing, err := p.promptCarriesTypedText(sess)
 	if err != nil || typing {

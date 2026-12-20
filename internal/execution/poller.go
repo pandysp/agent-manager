@@ -748,6 +748,11 @@ func (p *Runner) afterTurnDue(sess store.Session, current string) (bool, error) 
 	if queued && !msg.SubmittedAt.IsZero() {
 		return p.settleSubmit(sess, msg, current, false)
 	}
+	// A send claimed before the stop can still record a submit. Even a
+	// dead pane must wait for that verdict or expire an abandoned claim.
+	if queued && !msg.ClaimedAt.IsZero() {
+		return false, p.reconcileInboxClaim(sess, msg)
+	}
 	return true, nil
 }
 

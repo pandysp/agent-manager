@@ -145,6 +145,52 @@ func submittedMessage(t *testing.T, m *harness) (store.Session, store.InboxMessa
 	return sess, msg
 }
 
+// Another manager can have pressed Enter without recording the submit
+// when this one sees the recipient end. A dead pane can't drain a queue.
+func TestEndWaitsForAnInflightClaimEvenWithoutAPane(t *testing.T) {
+	for _, step := range []string{"submit", "abandon"} {
+		t.Run(step, func(t *testing.T) {
+			m := buildModel(t)
+			m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+			sess := store.Session{ID: "worker01", Tool: "claude", Cwd: t.TempDir(), Status: status.Working}
+			testenv.Must(t, m.store.CreateSession(sess))
+			sender := senderSession(t, m)
+			id := sendFrom(t, m, sender, sess.ID, "run tests")
+			peer, err := store.Open(m.dbPath)
+			testenv.Must(t, err)
+			defer peer.Close()
+			at := time.Now()
+			if step == "abandon" {
+				at = at.Add(-2 * inboxClaimGrace)
+			}
+			if claimed, err := peer.ClaimMessage(id, at); err != nil || !claimed {
+				t.Fatalf("claim = %v, %v", claimed, err)
+			}
+			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, time.Now()))
+			result := m.poller.Step()
+			if slices.Contains(result.Snapshot.TurnsEnded, sess.ID) {
+				t.Fatal("archive overtook an unsettled claim")
+			}
+			want := "delivered"
+			if step == "abandon" {
+				want = "dropped"
+				if result.Err == nil || !strings.Contains(result.Err.Error(), "dropped an unconfirmed message") {
+					t.Fatalf("abandoned send: %v", result.Err)
+				}
+			} else {
+				testenv.Must(t, result.Err)
+				writeHookStatus(t, m, sess.ID, status.Finished)
+			}
+			testenv.Must(t, peer.MarkSubmitted(id, at))
+			result = m.poller.Step()
+			testenv.Must(t, result.Err)
+			if got := messageStatus(t, m, sender, id); got.State != want || !slices.Contains(result.Snapshot.TurnsEnded, sess.ID) {
+				t.Fatalf("receipt=%q want %q, ended=%v", got.State, want, result.Snapshot.TurnsEnded)
+			}
+		})
+	}
+}
+
 func TestEndSettlesASubmittedMessageEvenIfThePaneIsGone(t *testing.T) {
 	for _, tc := range []struct {
 		report, want string

@@ -320,6 +320,33 @@ func TestLifecycleEndAfterTurnArchivesTheSessionAndItsShells(t *testing.T) {
 	}
 }
 
+func TestSelfArchiveRetiresOnlyTheRequestingSessionsNotes(t *testing.T) {
+	h := newSessionHarness(t)
+	owner, err := NewLifecycle(harnessRuntime(t, h))
+	testenv.Must(t, err)
+	parent := store.Session{ID: "parent", Tool: "echoer", Cwd: t.TempDir(), PendingInputs: []string{"old note"}}
+	child := store.Session{ID: "nested", ParentID: parent.ID, Tool: "echoer", Cwd: parent.Cwd, PendingInputs: []string{"keep me"}}
+	testenv.Must(t, h.store.CreateSession(parent))
+	testenv.Must(t, h.store.CreateSession(child))
+	at := time.Now()
+	for _, row := range []store.Session{parent, child} {
+		testenv.Must(t, h.store.RequestAfterTurn(row.ID, store.AfterTurnArchive, at))
+		testenv.Must(t, h.store.UpdateStatus(row.ID, status.Dead))
+	}
+	// The next poll has not yet cleared this child's older request.
+	testenv.Must(t, h.store.SetAgentLaunchedAt(child.ID, at.Add(time.Second)))
+	ended, err := owner.EndAfterTurn(parent.ID)
+	testenv.Must(t, err)
+	if ended.Action != store.AfterTurnArchive || len(ended.Sessions) != 2 || len(ended.Sessions[0].PendingInputs) > 0 {
+		t.Fatalf("self-archive = %+v", ended)
+	}
+	got, err := h.store.Get(child.ID)
+	testenv.Must(t, err)
+	if !got.Archived || !slices.Equal(got.PendingInputs, child.PendingInputs) {
+		t.Fatalf("nested session archived=%v, inputs=%q", got.Archived, got.PendingInputs)
+	}
+}
+
 func TestSelfArchiveCannotPublishOldLaunchNotes(t *testing.T) {
 	h := newSessionHarness(t)
 	sess := store.Session{ID: "archived", Name: "archived", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead,
@@ -364,8 +391,19 @@ func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	if len(before.PendingInputs) == 0 {
 		t.Fatal("expected a deferred launch note")
 	}
+	// A delayed end notification can arrive after a cancel and a fresh
+	// request. That request must wait for any send claimed in between.
+	sent, err := h.sessions.Send(h.caller.ID, created.ID, "run tests")
+	testenv.Must(t, err)
+	if claimed, err := h.store.ClaimMessage(sent.MessageID, time.Now()); err != nil || !claimed {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
 	testenv.Must(t, h.store.RequestAfterTurn(created.ID, store.AfterTurnKill, time.Now()))
 	testenv.Must(t, h.store.UpdateStatus(created.ID, status.Finished))
+	if ended, err := lifecycle.EndAfterTurn(created.ID); err != nil || ended.Action != "" || !h.driver.Exists(created.ID) {
+		t.Fatalf("ended during a send: %+v, %v", ended, err)
+	}
+	testenv.Must(t, h.store.MarkDelivered(sent.MessageID, time.Now()))
 	result, err := lifecycle.EndAfterTurn(created.ID)
 	if err != nil || result.Action != store.AfterTurnKill {
 		t.Fatalf("EndAfterTurn = %+v, %v", result, err)

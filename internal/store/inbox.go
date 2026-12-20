@@ -249,6 +249,21 @@ func (s *Store) ReleaseUnsentClaim(id int64, claimedAt time.Time) error {
 	return err
 }
 
+// DropAbandonedClaim cannot drop a fresh claim made after another
+// manager released the first one, or a send it has since recorded.
+func (s *Store) DropAbandonedClaim(id int64, claimedAt, at time.Time) (bool, error) {
+	stamp := encodeTime(at)
+	res, err := s.db.Exec(
+		`UPDATE session_inbox SET delivered_at = ?, dropped_at = ?
+		 WHERE id = ? AND claimed_at = ? AND claimed_at != 0 AND delivered_at = 0`,
+		stamp, stamp, id, encodeTime(claimedAt))
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	return affected == 1, err
+}
+
 // MarkSubmitted records a claimed message sent with Enter to a recipient
 // that reports its turns, which may still turn it away. It is stamped
 // delivered as well, at the time it was sent: that is how a manager from
