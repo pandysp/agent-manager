@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/YoanWai/agent-manager/internal/sqliteuri"
 )
 
 func (s *Store) Setting(key string) (string, error) {
@@ -77,13 +78,7 @@ func ReadProactiveCoordination(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// A Windows drive needs a leading slash in a file URI.
-	dbPath := filepath.ToSlash(realPath)
-	if !strings.HasPrefix(dbPath, "/") {
-		dbPath = "/" + dbPath
-	}
-	dsn := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=ro&" + busyTimeout}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := sql.Open("sqlite", sqliteuri.ReadOnly(realPath)+"&"+busyTimeout)
 	if err != nil {
 		return false, err
 	}
