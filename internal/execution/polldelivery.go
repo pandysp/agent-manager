@@ -181,6 +181,10 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 		}
 		return false, fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
 	}
+	// Leave the submit hook alone when no new message can go in.
+	if sess.AfterTurn != "" {
+		return false, nil
+	}
 	typing, err := p.promptCarriesTypedText(sess)
 	if err != nil || typing {
 		return false, err

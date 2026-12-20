@@ -321,19 +321,51 @@ func TestLifecycleEndAfterTurnArchivesTheSessionAndItsShells(t *testing.T) {
 
 func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	h := newSessionHarness(t)
-	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "resting", Name: "alpha"})
+	// A slash command leaves the naming note for a later turn.
+	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "resting", Prompt: "/review"})
 	testenv.Must(t, err)
 	lifecycle, err := NewLifecycle(harnessRuntime(t, h))
 	testenv.Must(t, err)
+	before, err := h.store.Get(created.ID)
+	testenv.Must(t, err)
+	if len(before.PendingInputs) == 0 {
+		t.Fatal("expected a deferred launch note")
+	}
 	testenv.Must(t, h.store.RequestAfterTurn(created.ID, store.AfterTurnKill, time.Now()))
 	testenv.Must(t, h.store.UpdateStatus(created.ID, status.Finished))
-	if result, err := lifecycle.EndAfterTurn(created.ID); err != nil || result.Action != store.AfterTurnKill {
+	result, err := lifecycle.EndAfterTurn(created.ID)
+	if err != nil || result.Action != store.AfterTurnKill {
 		t.Fatalf("EndAfterTurn = %+v, %v", result, err)
 	}
 	got, err := h.store.Get(created.ID)
 	testenv.Must(t, err)
 	if h.driver.Exists(created.ID) || got.Status != status.Dead || got.Archived || got.AfterTurn != "" {
 		t.Fatalf("after its turn: running=%v status=%q archived=%v pending=%q", h.driver.Exists(created.ID), got.Status, got.Archived, got.AfterTurn)
+	}
+	if len(got.PendingInputs) != 0 || len(result.Sessions[0].PendingInputs) != 0 {
+		t.Fatal("a deferred launch note survived the end")
+	}
+	restarted, err := lifecycle.Restart(got, PaneSize{Width: 80, Height: 24})
+	testenv.Must(t, err)
+	if len(restarted.Session.PendingInputs) != 0 {
+		t.Fatal("the next conversation inherited the launch note")
+	}
+}
+
+func TestLifecycleEndAfterTurnIgnoresARequestFromThePreviousRun(t *testing.T) {
+	h := newSessionHarness(t)
+	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "resting", Name: "alpha"})
+	testenv.Must(t, err)
+	lifecycle, err := NewLifecycle(harnessRuntime(t, h))
+	testenv.Must(t, err)
+	testenv.Must(t, h.store.RequestAfterTurn(created.ID, store.AfterTurnKill, time.Now()))
+	row, err := h.store.Get(created.ID)
+	testenv.Must(t, err)
+	_, err = lifecycle.Restart(row, PaneSize{Width: 80, Height: 24})
+	testenv.Must(t, err)
+	testenv.Must(t, h.store.UpdateStatus(created.ID, status.Idle))
+	if result, err := lifecycle.EndAfterTurn(created.ID); err != nil || result.Action != "" || !h.driver.Exists(created.ID) {
+		t.Fatalf("a delayed end killed the new run: %+v, %v", result, err)
 	}
 }
 

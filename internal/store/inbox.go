@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/YoanWai/agent-manager/internal/status"
 )
 
 // InboxMessage is one agent-to-agent message waiting to be typed into a
@@ -221,11 +223,16 @@ SELECT id, sender_id, sender_name, body, fingerprint, sent_at, claimed_at, submi
 	return msg, true, nil
 }
 
-// invalidate the pending-input one, because the guard is a single row.
+// ClaimMessage must see an end requested since the poller listed the
+// session, even if another manager has already acted on it.
 func (s *Store) ClaimMessage(id int64, at time.Time) (bool, error) {
 	res, err := s.db.Exec(
-		`UPDATE session_inbox SET claimed_at = ? WHERE id = ? AND claimed_at = 0 AND delivered_at = 0`,
-		encodeTime(at), id)
+		`UPDATE session_inbox SET claimed_at = ?
+		 WHERE id = ? AND claimed_at = 0 AND delivered_at = 0
+		   AND NOT EXISTS (
+		       SELECT 1 FROM sessions WHERE id = session_inbox.session_id
+		         AND (after_turn != '' OR archived = 1 OR status = ?)
+		   )`, encodeTime(at), id, status.Dead)
 	if err != nil {
 		return false, err
 	}

@@ -730,8 +730,8 @@ func (p *Runner) afterTurnDue(sess store.Session, current string) (bool, error) 
 	if sess.AfterTurn == "" {
 		return false, nil
 	}
-	if sess.AfterTurnAt.Before(sess.LaunchTime()) {
-		return false, ignoreDeletedSession(p.store.ClearAfterTurn(sess.ID))
+	if sess.StaleAfterTurn() {
+		return false, ignoreDeletedSession(p.store.ClearStaleAfterTurn(sess))
 	}
 	return slices.Contains(status.Resting, current), nil
 }

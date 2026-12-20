@@ -7,6 +7,8 @@ import (
 	"fmt"
 )
 
+// A deferred launch note would start another turn. Like an inbox message
+// it waits behind an end, even one requested since the poller read the row.
 func (s *Store) ClaimPendingInput(id, expected string) (bool, error) {
 	encoded, inputs, claimed, err := s.pendingInputState(id)
 	if err != nil {
@@ -17,7 +19,7 @@ func (s *Store) ClaimPendingInput(id, expected string) (bool, error) {
 	}
 	res, err := s.db.Exec(
 		`UPDATE sessions SET pending_claimed = 1
-		 WHERE id = ? AND pending_inputs = ? AND pending_claimed = 0`, id, encoded)
+		 WHERE id = ? AND pending_inputs = ? AND pending_claimed = 0 AND after_turn = ''`, id, encoded)
 	if err != nil {
 		return false, err
 	}

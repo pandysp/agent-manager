@@ -800,7 +800,7 @@ func (l *Lifecycle) EndAfterTurn(id string) (EndAfterTurnResult, error) {
 	if err != nil {
 		return EndAfterTurnResult{}, err
 	}
-	if sess.AfterTurn == "" || !slices.Contains(status.Resting, sess.Status) {
+	if sess.AfterTurn == "" || sess.StaleAfterTurn() || !slices.Contains(status.Resting, sess.Status) {
 		return EndAfterTurnResult{}, nil
 	}
 	children, err := l.runtime.Store.Children(sess.ID)
@@ -824,13 +824,10 @@ func (l *Lifecycle) EndAfterTurn(id string) (EndAfterTurnResult, error) {
 			result.Sessions = append(result.Sessions, killed)
 		}
 	}
-	if err := l.runtime.Store.ClearAfterTurn(id); err != nil {
+	// Both actions process the requesting session before its shells.
+	result.Sessions[0], err = l.runtime.Store.CompleteAfterTurn(sess)
+	if err != nil {
 		return EndAfterTurnResult{}, err
-	}
-	for i := range result.Sessions {
-		if result.Sessions[i].ID == id {
-			result.Sessions[i].AfterTurn, result.Sessions[i].AfterTurnAt = "", time.Time{}
-		}
 	}
 	return result, nil
 }

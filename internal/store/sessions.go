@@ -689,12 +689,41 @@ func (s *Store) RequestAfterTurn(id, action string, at time.Time) error {
 	return requireRow(res, id)
 }
 
+func (sess Session) StaleAfterTurn() bool {
+	return sess.AfterTurn != "" && sess.AfterTurnAt.Before(sess.LaunchTime())
+}
+
 func (s *Store) ClearAfterTurn(id string) error {
 	res, err := s.db.Exec(`UPDATE sessions SET after_turn = '', after_turn_at = 0 WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
 	return requireRow(res, id)
+}
+
+// ClearStaleAfterTurn must not withdraw a request filed by the new
+// launch since the poller listed the old one.
+func (s *Store) ClearStaleAfterTurn(sess Session) error {
+	res, err := s.db.Exec(
+		`UPDATE sessions SET after_turn = '', after_turn_at = 0 WHERE id = ? AND after_turn_at = ?`,
+		sess.ID, encodeTime(sess.AfterTurnAt))
+	if err != nil {
+		return err
+	}
+	return s.requireRowOrNoop(res, sess.ID)
+}
+
+// CompleteAfterTurn retires inputs meant only for the launch that ended.
+// A canceled or stale request leaves them alone. Inbox messages belong
+// to the session and still wait for it when it comes back.
+func (s *Store) CompleteAfterTurn(sess Session) (Session, error) {
+	_, err := s.db.Exec(
+		`UPDATE sessions SET after_turn = '', after_turn_at = 0, pending_inputs = '[]', pending_claimed = 0
+		 WHERE id = ? AND agent_launched_at = ?`, sess.ID, encodeTime(sess.AgentLaunchedAt))
+	if err != nil {
+		return Session{}, err
+	}
+	return s.RequireSession(sess.ID)
 }
 
 func (s *Store) SetArchived(id string, archived bool) error {
