@@ -293,9 +293,9 @@ func (s *Store) MarkUnsubmitted(id int64, at time.Time) error {
 	return err
 }
 
-// MarkRead acks every message a session received from one sender. A reply
-// is the ack: the recipient answering proves it read them. A dropped
-// message was never in front of it to read.
+// MarkRead records a reply for messages from this sender. Only a
+// confirmed delivery can read as answered. A reply does not identify
+// which message it answers, so it cannot settle an uncertain send.
 func (s *Store) MarkRead(sessionID, senderID string, at time.Time) error {
 	_, err := s.db.Exec(`
 UPDATE session_inbox SET read_at = ?
