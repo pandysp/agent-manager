@@ -221,6 +221,23 @@ func TestSubmitTextLeavesAGapBetweenThePasteAndTheEnter(t *testing.T) {
 	}
 }
 
+// The baseline and the history read need the same height even when the
+// last rows are blank. In particular, psmux trims an unbounded capture.
+func TestRetryBaselineKeepsTheWholePane(t *testing.T) {
+	driver := requireTmux(t)
+	id := "rows" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	testenv.Must(t, driver.Create(id, paneDir(), "echo ready", nil, 80, 24))
+	t.Cleanup(func() { driver.Kill(id) })
+	waitForPane(t, driver, id, "ready")
+	panes, err := driver.Panes()
+	testenv.Must(t, err)
+	pane, err := driver.capturePlainContext(t.Context(), PaneTarget(id))
+	testenv.Must(t, err)
+	if rows := strings.Count(pane, "\n"); rows != panes[id].Height || !strings.Contains(pane, "ready") {
+		t.Fatalf("capture has %d rows for height %d: %q", rows, panes[id].Height, pane)
+	}
+}
+
 // A line break in a full pane scrolls the top transcript row into
 // history. The second Enter should still submit the same paste.
 func TestRetryAfterALineBreakScrollsThePane(t *testing.T) {

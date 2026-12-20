@@ -192,21 +192,22 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	if err != nil {
 		return result, err
 	}
+	var pasted string
 	if captureErr != nil {
 		// Without a baseline, text already on screen reads as the new paste,
 		// so the pane gets the whole window to draw it rather than a match.
 		err = pause(ctx, echoWait)
 	} else if err = d.awaitPasteEchoContext(ctx, target, before, text, drafted); err == nil {
-		err = pause(ctx, pasteSettle)
+		// Use the existing settle time for the optional snapshot. Adding
+		// a wait here gives an attached user longer to replace the paste.
+		enterAt := time.Now().Add(pasteSettle)
+		if drafted != nil {
+			pasted, captureErr = d.retrySnapshot(ctx, target, enterAt)
+		}
+		err = pause(ctx, time.Until(enterAt))
 	}
 	if err != nil {
 		return result, err
-	}
-	// After Enter, a nonempty composer can already hold the user's next
-	// draft. Keep what the pane actually drew, including collapsed pastes.
-	var pasted string
-	if drafted != nil && captureErr == nil {
-		pasted, captureErr = d.retrySnapshot(ctx, target)
 	}
 	_, err = d.runContextStarted(ctx, func() { result.Phase = SendPhaseSubmitStarted }, "send-keys", "-t", target, "Enter")
 	if err != nil {
@@ -223,19 +224,17 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	return result, nil
 }
 
-// retrySnapshot is only for a second Enter. Bound the read and leave
-// the first Enter its whole confirmation window. With less time left,
-// the caller could not reach a retry anyway.
-func (d *Driver) retrySnapshot(ctx context.Context, target string) (string, error) {
-	budget := 250 * time.Millisecond
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)-submitWait)
-		if budget <= 0 {
-			return "", nil
-		}
+// An echo can be the first few characters of a paste. Give the composer
+// another frame to wrap or collapse it. A slow read costs only the retry.
+func (d *Driver) retrySnapshot(ctx context.Context, target string, enterAt time.Time) (string, error) {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Sub(enterAt) <= submitWait {
+		return "", nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := context.WithDeadline(ctx, enterAt)
 	defer cancel()
+	if err := pause(ctx, echoPoll); err != nil {
+		return "", fmt.Errorf("retry snapshot: %w", err)
+	}
 	// Include the row just above the pane so the retry can distinguish
 	// a fresh scroll from an identical line already in history.
 	pane, err := d.runContext(ctx, "capture-pane", "-p", "-S", "-1", "-t", target)

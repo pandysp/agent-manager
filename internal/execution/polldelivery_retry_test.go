@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YoanWai/agent-manager/internal/config"
 	"github.com/YoanWai/agent-manager/internal/status"
 	"github.com/YoanWai/agent-manager/internal/testenv"
 	"github.com/YoanWai/agent-manager/internal/tmux"
@@ -64,18 +65,22 @@ func checkUnconfirmedPaste(t *testing.T, fault string) {
 func TestInboxDoesNotSubmitTheNextDraft(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
 	m := buildModel(t)
-	tool := m.cfg.Tools["collapsing-tool"]
+	cfg, err := config.Default()
+	testenv.Must(t, err)
+	m.poller.engine, err = status.NewEngine(cfg)
+	testenv.Must(t, err)
+	tool := cfg.Tools["claude"]
 	tool.Command = `sh -c 'stty raw -echo; printf "\033[?2004h❯ "; p=0; ` +
 		`while :; do c=$(dd bs=65536 count=1 2>/dev/null | od -An -v -c | tr -d " \n"); ` +
 		`case "$c" in *201~*) p=1; printf "[Pasted text #1 +6 lines]";; ` +
 		`"\\r") if [ $p = 1 ]; then p=2; printf "\r\n❯ my new draft"; ` +
-		`elif [ $p = 2 ]; then printf " !extra\r\n❯ "; fi;; esac; done'`
-	m.cfg.Tools["collapsing-tool"] = tool
-	sess := spawnedSession(t, m, "collapsing-tool")
+		`elif [ $p = 2 ]; then printf " !extra\r\n❯ "; fi;; esac; done' --`
+	m.cfg.Tools["claude"] = tool
+	sess := spawnedSession(t, m, "claude")
 	sender := senderSession(t, m)
 	id := sendFrom(t, m, sender, sess.ID, "rebase on main\nthen run the suite")
 	pane := settledPane(t, m, sess.ID, "❯")
-	_, err := m.poller.maybeDeliverInbox(sess, pane, status.Waiting, true)
+	_, err = m.poller.maybeDeliverInbox(sess, pane, status.Waiting, true)
 	after := settledPane(t, m, sess.ID, "my new draft")
 	if strings.Contains(after, "!extra") {
 		t.Fatalf("a retry submitted the user's draft:\n%s", after)
