@@ -220,8 +220,14 @@ a turn, and as unsubmitted if the session comes to rest without one.
 An end waits for any send already in flight. If a manager dies during
 delivery, the message is retired as unsubmitted once its claim is older
 than `inboxClaimGrace`. A pending launch input is retired on the next poll.
-Neither is typed again. Older and newer binaries
-can share a profile: an unsubmitted message is dropped as well, which is how
-an older binary reads it. A submitted message is stamped delivered as well,
-at the time it was sent, so an older binary reads it as delivered and
-leaves it for a newer one to settle.
+Neither is typed again.
+
+Older binaries can still read the inbox. An unsubmitted message is dropped
+as well, which is how an older binary reads it. A submitted message is
+stamped delivered as well, at the time it was sent, so an older binary
+reads it as delivered and leaves it for a newer one to settle.
+
+An older manager can still start a delivery after a stop request or end
+a session during a send. For the stop and relaunch safeguards to hold,
+upgrade every client sharing the profile and restart all running TUIs
+and `serve` processes.
