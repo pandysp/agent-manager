@@ -170,7 +170,8 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	// doing, and holds the queue until then: the next one typed in behind
 	// it would land on a prompt a hook is still checking.
 	if !msg.SubmittedAt.IsZero() {
-		return false, p.settleSubmit(sess, msg, derived, agentAlive)
+		_, err := p.settleSubmit(sess, msg, derived, agentAlive)
+		return false, err
 	}
 	if !agentAlive || !pendingDeliverable(derived) {
 		return false, nil
@@ -283,27 +284,43 @@ func (p *Runner) awaitSubmitReport(ctx context.Context, sess store.Session, befo
 // submitReportPoll is how often a send rereads the hooks for its submit.
 const submitReportPoll = 25 * time.Millisecond
 
-// settleSubmit decides a message whose submit the recipient's hooks
-// reported. The report read submitted when the message was recorded, so an
-// event inside a turn can only have been written after it, and proves the
-// prompt was taken. A prompt a hook turned away fires nothing more and goes
-// back into the composer, so a session that comes to rest without such an
-// event reported no turn on it.
-func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derived string, agentAlive bool) error {
+// settleSubmit reports whether teardown can proceed. A revive can write
+// its first hook before recording its launch. Hold the same lock from
+// rechecking the run and its outstanding message through the verdict.
+func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derived string, agentAlive bool) (bool, error) {
+	release, err := p.store.LockSessionRun(sess.ID)
+	if errors.Is(err, store.ErrRunBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	current, err := p.store.RequireSession(sess.ID)
+	if err != nil {
+		return false, ignoreDeletedSession(err)
+	}
+	if current.Archived || !current.LaunchTime().Equal(sess.LaunchTime()) || !current.AfterTurnAt.Equal(sess.AfterTurnAt) {
+		return false, nil
+	}
+	head, queued, err := p.store.HeadMessage(sess.ID)
+	if err != nil || !queued || head.ID != msg.ID {
+		return false, err
+	}
 	// A later launch can report a turn of its own. It cannot confirm
 	// an outstanding submit whose pane is gone.
 	if !msg.SubmittedAt.Before(sess.LaunchTime()) {
 		if report, ok := p.submitReport(sess); ok && report.TurnStarted() {
 			if err := ignoreDeletedSession(p.store.SetLastPrompt(sess.ID, msg.Body)); err != nil {
-				return err
+				return false, err
 			}
-			return p.store.ConfirmSubmitted(msg.ID)
+			return true, p.store.ConfirmSubmitted(msg.ID)
 		}
 		if agentAlive && !pendingDeliverable(derived) {
-			return nil
+			return false, nil
 		}
 	}
-	return errors.Join(
+	return false, errors.Join(
 		fmt.Errorf("%s came to rest without reporting a turn on a message from %s, which may be back in its prompt unsent", sess.Name, msg.SenderName),
 		p.store.RetireSubmitted(msg.ID, time.Now()))
 }

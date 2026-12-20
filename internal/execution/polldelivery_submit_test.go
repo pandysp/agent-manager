@@ -128,6 +128,23 @@ func TestInboxSettlesASubmittedMessageWhileAnEndIsPending(t *testing.T) {
 	}
 }
 
+func submittedMessage(t *testing.T, m *harness) (store.Session, store.InboxMessage) {
+	t.Helper()
+	m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+	sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude", Cwd: t.TempDir(), Status: status.Working, CreatedAt: time.Now()}
+	testenv.Must(t, m.store.CreateSession(sess))
+	sender := senderSession(t, m)
+	id := sendFrom(t, m, sender, sess.ID, "rebase on main")
+	sent := time.Now()
+	if claimed, err := m.store.ClaimMessage(id, sent); err != nil || !claimed {
+		t.Fatalf("ClaimMessage: %v, %v", claimed, err)
+	}
+	testenv.Must(t, m.store.MarkSubmitted(id, sent))
+	msg, err := m.store.Message(id, sender)
+	testenv.Must(t, err)
+	return sess, msg
+}
+
 func TestEndSettlesASubmittedMessageEvenIfThePaneIsGone(t *testing.T) {
 	for _, tc := range []struct {
 		report, want string
@@ -139,21 +156,12 @@ func TestEndSettlesASubmittedMessageEvenIfThePaneIsGone(t *testing.T) {
 	} {
 		t.Run(tc.report, func(t *testing.T) {
 			m := buildModel(t)
-			m.poller.statusSources["claude"] = hooks.StatusSourceClaude
-			sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude", Cwd: t.TempDir(), Status: status.Working, CreatedAt: time.Now()}
-			testenv.Must(t, m.store.CreateSession(sess))
-			sender := senderSession(t, m)
-			id := sendFrom(t, m, sender, sess.ID, "rebase on main")
-			sent := time.Now()
-			if claimed, err := m.store.ClaimMessage(id, sent); err != nil || !claimed {
-				t.Fatalf("ClaimMessage: %v, %v", claimed, err)
-			}
-			testenv.Must(t, m.store.MarkSubmitted(id, sent))
+			sess, msg := submittedMessage(t, m)
 			if tc.relaunched {
-				testenv.Must(t, m.store.SetAgentLaunchedAt(sess.ID, sent.Add(time.Second)))
+				testenv.Must(t, m.store.SetAgentLaunchedAt(sess.ID, msg.SubmittedAt.Add(time.Second)))
 			}
 			writeHookStatus(t, m, sess.ID, tc.report)
-			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, sent.Add(2*time.Second)))
+			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, msg.SubmittedAt.Add(2*time.Second)))
 			result := m.poller.Step()
 			if result.Err != nil && strings.Contains(result.Err.Error(), "without reporting a turn") {
 				result = m.poller.Step()
@@ -162,8 +170,54 @@ func TestEndSettlesASubmittedMessageEvenIfThePaneIsGone(t *testing.T) {
 			if !slices.Contains(result.Snapshot.TurnsEnded, sess.ID) {
 				t.Fatalf("the agent never ended: %+v", result.Snapshot.TurnsEnded)
 			}
-			if got := messageStatus(t, m, sender, id); got.State != tc.want {
+			if got := messageStatus(t, m, msg.SenderID, msg.ID); got.State != tc.want {
 				t.Fatalf("receipt when teardown can delete the report = %q, want %s", got.State, tc.want)
+			}
+		})
+	}
+}
+
+// A revive can start writing hooks before it records the new launch.
+func TestOldPollCannotUseARevivedAgentsTurn(t *testing.T) {
+	for _, stage := range []string{"creating", "recorded"} {
+		t.Run(stage, func(t *testing.T) {
+			m := buildModel(t)
+			sess, msg := submittedMessage(t, m)
+			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnKill, msg.SubmittedAt.Add(time.Second)))
+			listed, err := m.store.Get(sess.ID)
+			testenv.Must(t, err)
+			if written, _, _, err := m.store.UpdateStatusOnSocket(listed, status.Dead, ""); err != nil || !written {
+				t.Fatalf("record dead pane: written=%v err=%v", written, err)
+			}
+			release, err := m.store.LockSessionRun(sess.ID)
+			testenv.Must(t, err)
+			writeHookStatus(t, m, sess.ID, status.Working)
+			testenv.Must(t, m.store.SetLastPrompt(sess.ID, "new task"))
+			if stage == "recorded" {
+				sess.AgentLaunchedAt = msg.SubmittedAt.Add(2 * time.Second)
+				testenv.Must(t, m.store.RecordRelaunch(sess, false))
+				release()
+			} else {
+				defer release()
+			}
+
+			if due, err := m.poller.afterTurnDue(listed, status.Dead); err != nil || due {
+				t.Errorf("stale end: due=%v err=%v", due, err)
+			}
+			if _, err := m.poller.maybeDeliverInbox(listed, "", status.Working, true); err != nil {
+				t.Fatal(err)
+			}
+			current, err := m.store.Get(sess.ID)
+			testenv.Must(t, err)
+			if state := messageStatus(t, m, msg.SenderID, msg.ID); state.State != "submitted" || current.LastPrompt != "new task" {
+				t.Fatalf("old poll left receipt %q and prompt %q", state.State, current.LastPrompt)
+			}
+			// A fresh pass retires the old submit after a completed revive.
+			if stage == "recorded" {
+				_, err := m.poller.maybeDeliverInbox(current, "", status.Working, true)
+				if err == nil || messageStatus(t, m, msg.SenderID, msg.ID).State != "unsubmitted" {
+					t.Fatalf("new poll failed to retire the old submit: %v", err)
+				}
 			}
 		})
 	}
@@ -303,27 +357,18 @@ func TestASubmittedMessageSettlesOnATurnEventOrARestWithoutOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := buildModel(t)
-			m.poller.statusSources["claude"] = hooks.StatusSourceClaude
-			sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude", Cwd: t.TempDir(), Status: status.Working, CreatedAt: time.Now()}
-			testenv.Must(t, m.store.CreateSession(sess))
-			sender := senderSession(t, m)
-			id := sendFrom(t, m, sender, sess.ID, "rebase on main")
-			sent := time.Now()
-			if claimed, err := m.store.ClaimMessage(id, sent); err != nil || !claimed {
-				t.Fatalf("ClaimMessage: %v, %v", claimed, err)
-			}
-			testenv.Must(t, m.store.MarkSubmitted(id, sent))
-			next := sendFrom(t, m, sender, sess.ID, "then run the suite")
+			sess, msg := submittedMessage(t, m)
+			next := sendFrom(t, m, msg.SenderID, sess.ID, "then run the suite")
 			writeHookStatus(t, m, sess.ID, tc.report)
 
 			delivered, err := m.poller.maybeDeliverInbox(sess, "", tc.derived, tc.alive)
 			if delivered || (err != nil) != (tc.want == "unsubmitted") {
 				t.Fatalf("settling returned %v, %v", delivered, err)
 			}
-			if state := messageStatus(t, m, sender, id); state.State != tc.want {
+			if state := messageStatus(t, m, msg.SenderID, msg.ID); state.State != tc.want {
 				t.Fatalf("the message reads %q, want %s", sessioncmd.FormatMessageState(state), tc.want)
 			}
-			if behind, err := m.store.Message(next, sender); err != nil || !behind.ClaimedAt.IsZero() {
+			if behind, err := m.store.Message(next, msg.SenderID); err != nil || !behind.ClaimedAt.IsZero() {
 				t.Fatalf("the message behind it was typed in the same pass: %+v, %v", behind, err)
 			}
 		})

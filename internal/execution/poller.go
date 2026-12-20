@@ -739,13 +739,14 @@ func (p *Runner) afterTurnDue(sess store.Session, current string) (bool, error) 
 	if !slices.Contains(status.Resting, current) {
 		return false, nil
 	}
-	// A vanished pane or queued launch note skipped normal inbox
-	// delivery. Settle any earlier submit before teardown removes
-	// the hook report. No new delivery is allowed here.
-	if current == status.Dead || len(sess.PendingInputs) != 0 {
-		if _, err := p.maybeDeliverInbox(sess, "", current, false); err != nil {
-			return false, err
-		}
+	// A vanished pane, queued launch note or busy run can defer
+	// settlement. Don't let teardown remove the report it needs.
+	msg, queued, err := p.store.HeadMessage(sess.ID)
+	if err != nil {
+		return false, err
+	}
+	if queued && !msg.SubmittedAt.IsZero() {
+		return p.settleSubmit(sess, msg, current, false)
 	}
 	return true, nil
 }
