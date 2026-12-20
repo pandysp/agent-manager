@@ -316,31 +316,82 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 	}
 }
 
-// A capture can catch a tool partway through drawing a paste. If the
-// remaining draft line is part of the message, require the whole message
-// to have appeared. Ignore wrapping and box edges only for this check.
-// The fresh pane comparison still checks each line as drawn.
+// An early snapshot may show only part of the paste. A line resembling
+// the message, even with spaces edited, needs evidence of the full text.
+// A collapsed paste label can only be checked against the snapshot.
 func partialPaste(before, pasted, text, line string) bool {
-	if strings.Count(pasted, text) > strings.Count(before, text) {
-		return false
+	compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	line = strings.TrimFunc(line, func(r rune) bool {
+		return unicode.IsSpace(r) || r >= 0x2500 && r <= 0x259f
+	})
+	return strings.Contains(compact(text), compact(line)) &&
+		pasteCount(pasted, text) <= pasteCount(before, text)
+}
+
+// Count the complete copies ending on a visible row, with the prompt
+// or earlier terminal output allowed before the start of the paste.
+func pasteCount(pane, text string) int {
+	rows := strings.Split(pane, "\n")
+	n := 0
+	edge := func(row string) string {
+		left, _, _ := strings.Cut(strings.TrimSpace(row), " ")
+		return left
 	}
-	// Box Drawing and Block Elements form the sides of some composers.
-	// Keep any of those characters the sender actually used.
-	edge := func(r rune) bool {
-		return unicode.IsSpace(r) || (r >= 0x2500 && r <= 0x259f && !strings.ContainsRune(text, r))
-	}
-	visible := func(pane string) string {
-		var b strings.Builder
-		for row := range strings.SplitSeq(pane, "\n") {
-			for word := range strings.FieldsSeq(strings.TrimFunc(row, edge)) {
-				b.WriteString(word)
+	var last string
+	for i, row := range rows {
+		row = strings.TrimRight(row, " \r")
+		left := edge(row)
+		// Remove one repeated gutter, including on the first row.
+		// The same glyph in the body of the message is literal.
+		if left == "│" {
+			row = strings.TrimRight(strings.TrimSuffix(row, "│"), " ")
+		}
+		if left == "┃" || left == "│" || left == "▌" {
+			if left == last || i+1 < len(rows) && left == edge(rows[i+1]) {
+				row = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(row), left), " ")
 			}
 		}
-		return b.String()
+		last, rows[i] = left, row
+		if endsWithPaste(rows[:i+1], text) {
+			n++
+		}
 	}
-	message := strings.Join(strings.Fields(text), "")
-	return strings.Contains(message, visible(line)) &&
-		strings.Count(visible(pasted), message) <= strings.Count(visible(before), message)
+	return n
+}
+
+// Within a row all spaces matter. A tool can indent continuation rows,
+// but that margin must be consistent after accounting for the paste's
+// own indentation. Only a row break can stand for a space or split a word.
+func endsWithPaste(rows []string, text string) bool {
+	margin := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		if strings.HasSuffix(row, text) {
+			return true
+		}
+		body := strings.TrimLeft(row, " ")
+		head, ok := strings.CutSuffix(text, body)
+		if !ok {
+			return false
+		}
+		indent := len(row) - len(body)
+		unpadded := strings.TrimRight(head, " ")
+		if prefix, ok := strings.CutSuffix(unpadded, "\n"); ok {
+			text = prefix
+			indent -= len(head) - len(unpadded)
+		} else if body == "" {
+			return false
+		} else {
+			text = strings.TrimSuffix(head, " ")
+		}
+		if body != "" {
+			if indent < 0 || margin >= 0 && margin != indent {
+				return false
+			}
+			margin = indent
+		}
+	}
+	return false
 }
 
 // A styled capture can keep background padding that a plain capture

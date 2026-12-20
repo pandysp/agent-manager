@@ -213,12 +213,17 @@ the footer moved down or a transcript row moved into scrollback.
 The extra capture has a deadline and is skipped if the first Enter needs
 the remaining time. If it times out, the earlier pane that showed the
 composer fill must still match, with no exception for a new line break.
-Either capture can show a paste still being drawn. If a draft line is part of
-the message, the full message must have appeared before Enter, allowing
-for wrapping and box borders. A collapsed label can still match. Two
-drafts drawn identically cannot be told apart. A paste that times out in
-flight or a submission that cannot be confirmed reads as unsubmitted.
-The manager never pastes it again.
+Either capture can show a paste still being drawn. If a line resembles
+part of the message, even with spaces edited, the full message must
+have appeared before Enter. Only row breaks allow wrapping. Spaces
+inside each row and literal box characters matter. A repeated gutter
+and a consistent continuation margin belong to the display. A collapsed
+paste label can still match. A uniform change in indentation can look
+like a margin. Identical renderings cannot be told apart.
+
+If the driver reports a timeout during the paste or cannot confirm a
+submission, the poller records it as unsubmitted without pasting again.
+
 Text still in the composer holds the queue. The gate reads the composer
 from one capture that carries the caret (`tmux.CaretFrame`).
 `status.ComposerDraftLine` and `status.ComposerHoldsDraft` use the same

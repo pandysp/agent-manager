@@ -355,15 +355,38 @@ func TestRetryKeepsInteriorBlankRows(t *testing.T) {
 	}
 }
 
+func TestRetryRecognizesContinuationMargins(t *testing.T) {
+	const text = "first\nif ok:\n    run"
+	if partialPaste("", "> first\n   if ok:\n       run", text, "run") {
+		t.Fatal("lost the paste's own indentation inside the composer margin")
+	}
+	if !partialPaste("", "> first\n   if ok:\n     run", text, "run") {
+		t.Fatal("accepted a change in indentation")
+	}
+	if partialPaste("", "┃ first\n┃\n┃ second", "first\n\nsecond", "second") {
+		t.Fatal("lost the blank line of the paste")
+	}
+}
+
 func TestRetryKeepsLiteralBoxCharacters(t *testing.T) {
-	if partialPaste("❯", "❯ print ─", "print ─", "print ─") {
-		t.Fatal("mistook the last character of the paste for a border")
-	}
-	if partialPaste("┃", "┃ first\n┃ print ─", "first\nprint ─", "print ─") {
-		t.Fatal("lost the literal character in a bordered composer")
-	}
-	if !partialPaste("❯", "❯ print", "print ─", "print") {
-		t.Fatal("accepted a paste missing its last character")
+	for _, tc := range []struct {
+		text, pane, line string
+		partial          bool
+	}{
+		{"print ─", "❯ print ─", "print ─", false},
+		{"print ─", "❯ print", "print", true},
+		{"first\nprint ─", "┃ first\n┃ print ─", "print ─", false},
+		{"first ┃ value\nsecond", "┃ first ┃ value\n┃ second", "second", false},
+		{"first\n┃ second", "┃ first\n┃ ┃ second", "┃ second", false},
+		{"first\n┃ second", "┃ first\n┃ second", "second", true},
+		{"┃ first\nsecond", "┃ first\n┃ second", "second", true},
+		{"┃ first\nsecond", "┃ ┃ first\n┃ second", "second", false},
+		{"print │", "│ ❯ print ││", "print │", false},
+		{"first │ value\nsecond", "│ ❯ first │ value   │\n│   second   │", "second", false},
+	} {
+		if got := partialPaste("", tc.pane, tc.text, tc.line); got != tc.partial {
+			t.Errorf("partial paste of %q in %q = %v, want %v", tc.text, tc.pane, got, tc.partial)
+		}
 	}
 }
 
@@ -410,6 +433,7 @@ func TestRetryNeedsMoreThanTheMessageOpening(t *testing.T) {
 		{"partial first line", "first command and more", "first\n\n\n", "first\n\n\n", true},
 		{"early snapshot", "first command and more", "first\n\n\n", "first\n\n\n", false},
 		{"interior blank", "first\nsecond", "first\nsecond\n\n", "first\n\nsecond\n", false},
+		{"space edited before Enter", "first second", "firstsecond\n\n\n", "firstsecond\n\n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -431,7 +455,8 @@ esac
 			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
 			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
 			_, err := driver.SubmitTextContext(t.Context(), "x1", tc.text, func() (Draft, error) {
-				return Draft{Pane: tc.after, Line: "first"}, nil
+				line, _, _ := strings.Cut(tc.after, "\n")
+				return Draft{Pane: tc.after, Line: line}, nil
 			})
 			if !errors.Is(err, ErrUnsubmitted) || tc.slow && !strings.Contains(err.Error(), "retry snapshot") {
 				t.Fatalf("unexpected submit result: %v", err)
@@ -451,6 +476,8 @@ func TestRetryRecognizesAWrappedPaste(t *testing.T) {
 		partial    bool
 	}{
 		{"┃ first\n┃ second", "second", false},
+		{"❯ first\n   second", "second", false},
+		{"❯ first  second", "first  second", true},
 		{"│ ❯ first  │\n│   sec  │", "│   sec", true},
 		{"▌ fir\n▌ st\n▌ second", "second", false},
 		{"┃ first\n┃", "┃", true},
