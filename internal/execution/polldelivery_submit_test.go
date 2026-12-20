@@ -2,7 +2,9 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +125,72 @@ func TestInboxSettlesASubmittedMessageWhileAnEndIsPending(t *testing.T) {
 	pollMessage(t, m, sess.ID, sender, id, "delivered")
 	if behind, err := m.store.Message(next, sender); err != nil || !behind.ClaimedAt.IsZero() {
 		t.Fatalf("a message was typed into a session waiting to end: %+v, %v", behind, err)
+	}
+}
+
+func TestEndSettlesASubmittedMessageEvenIfThePaneIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		report, want string
+		relaunched   bool
+	}{
+		{hooks.Submitted, "unsubmitted", false},
+		{status.Finished, "delivered", false},
+		{status.Working, "unsubmitted", true},
+	} {
+		t.Run(tc.report, func(t *testing.T) {
+			m := buildModel(t)
+			m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+			sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude", Cwd: t.TempDir(), Status: status.Working, CreatedAt: time.Now()}
+			testenv.Must(t, m.store.CreateSession(sess))
+			sender := senderSession(t, m)
+			id := sendFrom(t, m, sender, sess.ID, "rebase on main")
+			sent := time.Now()
+			if claimed, err := m.store.ClaimMessage(id, sent); err != nil || !claimed {
+				t.Fatalf("ClaimMessage: %v, %v", claimed, err)
+			}
+			testenv.Must(t, m.store.MarkSubmitted(id, sent))
+			if tc.relaunched {
+				testenv.Must(t, m.store.SetAgentLaunchedAt(sess.ID, sent.Add(time.Second)))
+			}
+			writeHookStatus(t, m, sess.ID, tc.report)
+			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, sent.Add(2*time.Second)))
+			result := m.poller.Step()
+			if result.Err != nil && strings.Contains(result.Err.Error(), "without reporting a turn") {
+				result = m.poller.Step()
+			}
+			testenv.Must(t, result.Err)
+			if !slices.Contains(result.Snapshot.TurnsEnded, sess.ID) {
+				t.Fatalf("the agent never ended: %+v", result.Snapshot.TurnsEnded)
+			}
+			if got := messageStatus(t, m, sender, id); got.State != tc.want {
+				t.Fatalf("receipt when teardown can delete the report = %q, want %s", got.State, tc.want)
+			}
+		})
+	}
+}
+
+func TestSubmitPreparationFailureReleasesTheUnsentClaim(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove a file in a read-only directory")
+	}
+	m := buildModel(t)
+	sess := restingHookedSession(t, m, "claude-fast-hook")
+	sender := senderSession(t, m)
+	id := sendFrom(t, m, sender, sess.ID, "rebase on main")
+	pane, err := m.tmux.CapturePane(sess.ID)
+	testenv.Must(t, err)
+	writeHookStatus(t, m, sess.ID, hooks.Submitted)
+	dir := filepath.Dir(m.hooks.StatusFile(sess.ID))
+	testenv.Must(t, os.Chmod(dir, 0o500))
+	defer os.Chmod(dir, 0o700)
+	if sent, err := m.poller.maybeDeliverInbox(sess, pane, status.Idle, true); sent || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("delivery without permission to clear the hook: %v, %v", sent, err)
+	}
+	msg, err := m.store.Message(id, sender)
+	testenv.Must(t, err)
+	if !msg.ClaimedAt.IsZero() || !msg.DeliveredAt.IsZero() {
+		t.Fatalf("failed preparation stranded the message: %+v", msg)
 	}
 }
 

@@ -290,14 +290,18 @@ const submitReportPoll = 25 * time.Millisecond
 // back into the composer, so a session that comes to rest without such an
 // event reported no turn on it.
 func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derived string, agentAlive bool) error {
-	if report, ok := p.submitReport(sess); ok && report.TurnStarted() {
-		if err := ignoreDeletedSession(p.store.SetLastPrompt(sess.ID, msg.Body)); err != nil {
-			return err
+	// A later launch can report a turn of its own. It cannot confirm
+	// an outstanding submit whose pane is gone.
+	if !msg.SubmittedAt.Before(sess.LaunchTime()) {
+		if report, ok := p.submitReport(sess); ok && report.TurnStarted() {
+			if err := ignoreDeletedSession(p.store.SetLastPrompt(sess.ID, msg.Body)); err != nil {
+				return err
+			}
+			return p.store.ConfirmSubmitted(msg.ID)
 		}
-		return p.store.ConfirmSubmitted(msg.ID)
-	}
-	if agentAlive && !pendingDeliverable(derived) {
-		return nil
+		if agentAlive && !pendingDeliverable(derived) {
+			return nil
+		}
 	}
 	return errors.Join(
 		fmt.Errorf("%s came to rest without reporting a turn on a message from %s, which may be back in its prompt unsent", sess.Name, msg.SenderName),

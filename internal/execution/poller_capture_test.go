@@ -215,6 +215,35 @@ func TestAnEndAfterTheTurnWaitsOnATurnBegunAfterThePassBegan(t *testing.T) {
 	}
 }
 
+// The session id and tmux socket can outlive both a request and its run.
+func TestOldRestCannotEndAReplacementRequest(t *testing.T) {
+	disableQuietEndGrace(t)
+	for _, restart := range []bool{false, true} {
+		m := buildModel(t)
+		sess := spawnedSession(t, m, "ready-tool")
+		settledPane(t, m, sess.ID, "❯")
+		pollSession(t, m, sess.ID, status.Finished)
+		now := time.Now()
+		testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnKill, now))
+		prev := followDuringPoll
+		t.Cleanup(func() { followDuringPoll = prev })
+		followDuringPoll = func(p *Runner, row *store.Session, _, _ bool) error {
+			followDuringPoll = prev
+			if restart {
+				testenv.Must(t, p.store.RestartAgent(row.ID, "next", now.Add(time.Second)))
+			}
+			return p.store.RequestAfterTurn(row.ID, store.AfterTurnArchive, now.Add(2*time.Second))
+		}
+		result := m.poller.Step()
+		testenv.Must(t, result.Err)
+		got, err := m.store.Get(sess.ID)
+		testenv.Must(t, err)
+		if got.AfterTurn != store.AfterTurnArchive || got.Status != status.Working || slices.Contains(result.Snapshot.TurnsEnded, sess.ID) {
+			t.Errorf("restart=%v: stale rest left %s, request %q, ended %v", restart, got.Status, got.AfterTurn, result.Snapshot.TurnsEnded)
+		}
+	}
+}
+
 func TestAStaleEndCannotClearANewerRequest(t *testing.T) {
 	p, sess := newTestPollerWithSession(t)
 	now := time.Now()

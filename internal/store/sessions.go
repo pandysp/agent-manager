@@ -353,20 +353,18 @@ func (s *Store) SwapStatus(id, newStatus string) (previous string, err error) {
 	return previous, tx.Commit()
 }
 
-// UpdateStatusOnSocket writes a status only while the row is still this
-// manager's to speak for: claimed by this tmux server, or claimed by none.
-// It reports whether the write landed, so a manager whose listing predates
-// another one claiming the row leaves that row's status alone rather than
-// announcing what it derived from a pane it cannot see. It also reports
-// whether this write is what moved the stored status: managers sharing a
-// server derive the same transition, and only one of them may announce it.
-func (s *Store) UpdateStatusOnSocket(id, newStatus, socket string) (written, changed bool, previous string, err error) {
+// UpdateStatusOnSocket writes only for the run and request the poll saw.
+// A pane on the same socket can already belong to a replacement. Only
+// the manager whose write moved the status announces the transition.
+func (s *Store) UpdateStatusOnSocket(sess Session, newStatus, socket string) (written, changed bool, previous string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, false, "", err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT status FROM sessions WHERE id = ? AND tmux_socket IN ('', ?)`, id, socket).Scan(&previous)
+	err = tx.QueryRow(`SELECT status FROM sessions WHERE id = ? AND tmux_socket IN ('', ?)
+		AND agent_launched_at = ? AND after_turn_at = ?`,
+		sess.ID, socket, encodeTime(sess.AgentLaunchedAt), encodeTime(sess.AfterTurnAt)).Scan(&previous)
 	if err == sql.ErrNoRows {
 		return false, false, "", nil
 	}
@@ -374,7 +372,7 @@ func (s *Store) UpdateStatusOnSocket(id, newStatus, socket string) (written, cha
 		return false, false, "", err
 	}
 	if _, err := tx.Exec(`UPDATE sessions SET status = ?, last_status_at = ? WHERE id = ?`,
-		newStatus, encodeTime(time.Now()), id); err != nil {
+		newStatus, encodeTime(time.Now()), sess.ID); err != nil {
 		return false, false, "", err
 	}
 	return true, previous != newStatus, previous, tx.Commit()
@@ -731,8 +729,9 @@ func (s *Store) ClearStaleAfterTurn(sess Session) error {
 // to the session and still wait for it when it comes back.
 func (s *Store) CompleteAfterTurn(sess Session) (Session, error) {
 	_, err := s.db.Exec(
-		`UPDATE sessions SET after_turn = '', after_turn_at = 0, pending_inputs = '[]', pending_claimed = 0
-		 WHERE id = ? AND agent_launched_at = ?`, sess.ID, encodeTime(sess.AgentLaunchedAt))
+		`UPDATE sessions SET after_turn = '', after_turn_at = 0, pending_inputs = '[]', pending_claimed = 0,
+		 archived = archived OR ? WHERE id = ? AND agent_launched_at = ?`,
+		sess.AfterTurn == AfterTurnArchive, sess.ID, encodeTime(sess.AgentLaunchedAt))
 	if err != nil {
 		return Session{}, err
 	}

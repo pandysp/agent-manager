@@ -585,10 +585,20 @@ func (l *Lifecycle) ArchiveForHuman(selection ArchiveSelection) (ArchiveResult, 
 		l.emitGroupChange(selection.GroupPath, before, beforeErr, true, selection.Reason, archived)
 	} else {
 		for i, sess := range archived {
-			if err := l.runtime.Store.SetArchived(sess.ID, true); err != nil {
-				return partial(archived, false), err
+			if selection.Reason == lifecyclehook.ReasonAfterTurn && sess.AfterTurn == store.AfterTurnArchive {
+				// Archived rows leave the poller. Retire this run's launch
+				// input in the write that takes the row out of circulation.
+				ended, err := l.runtime.Store.CompleteAfterTurn(sess)
+				if err != nil {
+					return partial(archived, false), err
+				}
+				archived[i] = ended
+			} else {
+				if err := l.runtime.Store.SetArchived(sess.ID, true); err != nil {
+					return partial(archived, false), err
+				}
+				archived[i].Archived = true
 			}
-			archived[i].Archived = true
 			l.emitArchived(archived[i], selection.Reason, true)
 		}
 	}
@@ -807,16 +817,15 @@ func (l *Lifecycle) EndAfterTurn(id string) (EndAfterTurnResult, error) {
 			return EndAfterTurnResult{}, err
 		}
 		result.Sessions = archived.Sessions
-	} else {
-		for _, each := range sessions {
-			killed, err := l.kill(each, lifecyclehook.ReasonAfterTurn)
-			if err != nil {
-				return EndAfterTurnResult{}, err
-			}
-			result.Sessions = append(result.Sessions, killed)
-		}
+		return result, nil
 	}
-	// Both actions process the requesting session before its shells.
+	for _, each := range sessions {
+		killed, err := l.kill(each, lifecyclehook.ReasonAfterTurn)
+		if err != nil {
+			return EndAfterTurnResult{}, err
+		}
+		result.Sessions = append(result.Sessions, killed)
+	}
 	result.Sessions[0], err = l.runtime.Store.CompleteAfterTurn(sess)
 	if err != nil {
 		return EndAfterTurnResult{}, err

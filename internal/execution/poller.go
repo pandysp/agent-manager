@@ -571,18 +571,21 @@ func (p *Runner) step(ctx context.Context) Result {
 			// The row can be claimed by the manager that can see its pane
 			// between this pass listing it and reaching here, and a status
 			// derived without that pane must not land on top of the claim.
-			written, changed, previous, err := p.store.UpdateStatusOnSocket(sess.ID, newStatus, socket)
+			written, changed, previous, err := p.store.UpdateStatusOnSocket(sess, newStatus, socket)
 			if err != nil {
 				return Result{Err: err}
 			}
-			if written && newStatus != sess.Status {
+			if !written {
+				continue // the rest we observed cannot authorize this row's end
+			}
+			if newStatus != sess.Status {
 				sessions[i].Status = newStatus
 			}
 			// Managers sharing a server derive the same transition; only
 			// the one whose write moved the stored status announces it.
 			// A claim or a delivery can move the stored status while the
 			// listed row already matches, and that move is announced too.
-			if written && changed {
+			if changed {
 				var banner notify.Event
 				triggered := false
 				if newStatus != sess.Status {
@@ -733,7 +736,18 @@ func (p *Runner) afterTurnDue(sess store.Session, current string) (bool, error) 
 	if sess.StaleAfterTurn() {
 		return false, ignoreDeletedSession(p.store.ClearStaleAfterTurn(sess))
 	}
-	return slices.Contains(status.Resting, current), nil
+	if !slices.Contains(status.Resting, current) {
+		return false, nil
+	}
+	// A vanished pane or queued launch note skipped normal inbox
+	// delivery. Settle any earlier submit before teardown removes
+	// the hook report. No new delivery is allowed here.
+	if current == status.Dead || len(sess.PendingInputs) != 0 {
+		if _, err := p.maybeDeliverInbox(sess, "", current, false); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 const (

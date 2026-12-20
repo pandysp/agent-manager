@@ -1021,7 +1021,7 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 	sess := Session{ID: "sess-1", Name: "one", Tool: "claude", Cwd: "/tmp", Status: "working"}
 	testenv.Must(t, st.CreateSession(sess))
 
-	written, _, previous, err := st.UpdateStatusOnSocket(sess.ID, "idle", mine)
+	written, _, previous, err := st.UpdateStatusOnSocket(sess, "idle", mine)
 	testenv.Must(t, err)
 	if !written {
 		t.Fatal("an unclaimed row is the polling manager's to write")
@@ -1031,7 +1031,7 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 	}
 
 	testenv.Must(t, st.SetTmuxSocket(sess.ID, theirs))
-	written, _, _, err = st.UpdateStatusOnSocket(sess.ID, "dead", mine)
+	written, _, _, err = st.UpdateStatusOnSocket(sess, "dead", mine)
 	testenv.Must(t, err)
 	if written {
 		t.Fatal("a row claimed by another server must keep its status")
@@ -1042,7 +1042,7 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 		t.Fatalf("status = %q, want the claim to have held it at idle", got.Status)
 	}
 
-	written, _, _, err = st.UpdateStatusOnSocket(sess.ID, "dead", theirs)
+	written, _, _, err = st.UpdateStatusOnSocket(sess, "dead", theirs)
 	testenv.Must(t, err)
 	if !written {
 		t.Fatal("the server holding the row writes it")
@@ -1076,7 +1076,7 @@ func TestUpdateStatusOnSocketReportsWhichWriteMovedTheStatus(t *testing.T) {
 	results := make(chan result, len(managers))
 	for _, manager := range managers {
 		go func() {
-			written, changed, _, err := manager.UpdateStatusOnSocket(sess.ID, "waiting", socket)
+			written, changed, _, err := manager.UpdateStatusOnSocket(sess, "waiting", socket)
 			results <- result{written, changed, err}
 		}()
 	}

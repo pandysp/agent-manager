@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +18,12 @@ func TestSessionRunLockLeavesOtherSessionsFree(t *testing.T) {
 	other, err := st.LockSessionRun("second")
 	testenv.Must(t, err)
 	other()
+}
+
+func TestProfileLockPropagatesOpenFailure(t *testing.T) {
+	if _, ok, err := TryProfileLock(filepath.Join(t.TempDir(), "missing", "lock")); !errors.Is(err, os.ErrNotExist) || ok {
+		t.Fatalf("lock in a missing directory: acquired=%v err=%v", ok, err)
+	}
 }
 
 func newTestStore(t *testing.T) *Store {

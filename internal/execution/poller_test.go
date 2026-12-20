@@ -1779,6 +1779,23 @@ func TestPendingInputWaitsForBetweenTurn(t *testing.T) {
 	}
 }
 
+func TestLaunchInputLockFailureLeavesInputUnclaimed(t *testing.T) {
+	m := buildModel(t)
+	testenv.Must(t, m.spawnSession("ready-tool", "ready-tool-abcd", t.TempDir(), "", "", true, false))
+	sess, err := m.store.Get(m.sessionRows()[0].ID)
+	testenv.Must(t, err)
+	pane := settledPane(t, m, sess.ID, "❯")
+	testenv.Must(t, os.WriteFile(m.dbPath+".locks", nil, 0o600))
+	if sent, err := m.poller.maybeSendPendingInput(sess, pane, true); sent || err == nil || !strings.Contains(err.Error(), ".locks") {
+		t.Fatalf("unusable lock directory: sent=%v err=%v", sent, err)
+	}
+	current, err := m.store.Get(sess.ID)
+	testenv.Must(t, err)
+	if len(current.PendingInputs) == 0 || current.PendingInputClaimed {
+		t.Fatal("a lock failure must leave pending input unclaimed")
+	}
+}
+
 func TestPendingInputWaitsForTypedText(t *testing.T) {
 	m := buildModel(t)
 	testenv.Must(t, m.spawnSession("ready-tool", "ready-tool-abcd", t.TempDir(), "", "", true, false))

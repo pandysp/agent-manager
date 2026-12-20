@@ -320,6 +320,38 @@ func TestLifecycleEndAfterTurnArchivesTheSessionAndItsShells(t *testing.T) {
 	}
 }
 
+func TestSelfArchiveCannotPublishOldLaunchNotes(t *testing.T) {
+	h := newSessionHarness(t)
+	sess := store.Session{ID: "archived", Name: "archived", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead,
+		PendingInputs: []string{"setup note"}}
+	testenv.Must(t, h.store.CreateSession(sess))
+	testenv.Must(t, h.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, time.Now()))
+	testenv.Must(t, h.store.UpdateStatus(sess.ID, status.Dead))
+	db, err := sql.Open("sqlite", filepath.Join(h.sessions.configDir, "state.db"))
+	testenv.Must(t, err)
+	defer db.Close()
+	_, err = db.Exec(`CREATE TRIGGER refuse_retire BEFORE UPDATE OF pending_inputs ON sessions
+		BEGIN SELECT RAISE(ABORT, 'retire refused'); END`)
+	testenv.Must(t, err)
+	owner, err := NewLifecycle(harnessRuntime(t, h))
+	testenv.Must(t, err)
+	if _, err := owner.EndAfterTurn(sess.ID); err == nil || !strings.Contains(err.Error(), "retire refused") {
+		t.Fatalf("archive: %v", err)
+	}
+	got, err := h.store.Get(sess.ID)
+	testenv.Must(t, err)
+	if got.Archived || got.AfterTurn != store.AfterTurnArchive || !slices.Equal(got.PendingInputs, sess.PendingInputs) {
+		t.Fatalf("archive escaped a failed write: archived=%v, request=%q, inputs=%q", got.Archived, got.AfterTurn, got.PendingInputs)
+	}
+	_, err = db.Exec("DROP TRIGGER refuse_retire")
+	testenv.Must(t, err)
+	ended, err := owner.EndAfterTurn(sess.ID)
+	testenv.Must(t, err)
+	if ended.Action != store.AfterTurnArchive || !ended.Sessions[0].Archived || len(ended.Sessions[0].PendingInputs) > 0 {
+		t.Fatalf("archive retry = %+v", ended)
+	}
+}
+
 func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	h := newSessionHarness(t)
 	// A slash command leaves the naming note for a later turn.
@@ -450,7 +482,13 @@ func TestEndHoldsTheSessionThroughTheKill(t *testing.T) {
 			attempted := false
 			runtime.Snapshot = func(id, pane string) error {
 				attempted = true
-				// Revive opens another store, as the CLI does.
+				// Like the CLI, these calls each open another store.
+				if result, err := h.sessions.CancelAfterTurn(id); !errors.Is(err, store.ErrRunBusy) || result.Canceled != "" {
+					t.Errorf("cancel during end: %+v, %v", result, err)
+				}
+				if _, err := h.sessions.EndAfterTurn(id, store.AfterTurnKill); !errors.Is(err, store.ErrRunBusy) {
+					t.Errorf("replacement during end: %v", err)
+				}
 				if _, err := h.sessions.Revive(h.caller.ID, id); !errors.Is(err, store.ErrRunBusy) {
 					t.Fatalf("revive during end: %v", err)
 				}
