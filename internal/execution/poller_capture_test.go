@@ -230,7 +230,7 @@ func TestOldRestCannotEndAReplacementRequest(t *testing.T) {
 		followDuringPoll = func(p *Runner, row *store.Session, _, _ bool) error {
 			followDuringPoll = prev
 			if restart {
-				testenv.Must(t, p.store.RestartAgent(row.ID, "next", now.Add(time.Second)))
+				testenv.Must(t, p.store.RecordRelaunch(store.Session{ID: row.ID, AgentSessionID: "next", AgentLaunchedAt: now.Add(time.Second)}, true))
 			}
 			return p.store.RequestAfterTurn(row.ID, store.AfterTurnArchive, now.Add(2*time.Second))
 		}
@@ -248,7 +248,7 @@ func TestAStaleEndCannotClearANewerRequest(t *testing.T) {
 	p, sess := newTestPollerWithSession(t)
 	now := time.Now()
 	testenv.Must(t, p.store.RequestAfterTurn(sess.ID, store.AfterTurnKill, now))
-	testenv.Must(t, p.store.RestartAgent(sess.ID, "next", now.Add(time.Second)))
+	testenv.Must(t, p.store.RecordRelaunch(store.Session{ID: sess.ID, AgentSessionID: "next", AgentLaunchedAt: now.Add(time.Second)}, true))
 	listed, err := p.store.Get(sess.ID)
 	testenv.Must(t, err)
 	testenv.Must(t, p.store.RequestAfterTurn(sess.ID, store.AfterTurnArchive, now.Add(2*time.Second)))

@@ -571,7 +571,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 	}
 
 	firstRestart := created.CreatedAt.Add(time.Minute)
-	if err := st.RestartAgent("a", "second", firstRestart); err != nil {
+	if err := st.RecordRelaunch(Session{ID: "a", AgentSessionID: "second", AgentLaunchedAt: firstRestart}, true); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err := st.Get("a")
@@ -586,7 +586,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 	// A tool that mints its own id restarts with no id to record; the
 	// conversation it just left is still the one to keep out of capture.
 	secondRestart := firstRestart.Add(time.Minute)
-	if err := st.RestartAgent("a", "", secondRestart); err != nil {
+	if err := st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: secondRestart}, true); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err = st.Get("a")
@@ -597,7 +597,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 
 	// A restart that follows without a conversation to retire keeps the
 	// last real one rather than forgetting it.
-	if err := st.RestartAgent("a", "", secondRestart.Add(time.Minute)); err != nil {
+	if err := st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: secondRestart.Add(time.Minute)}, true); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err = st.Get("a")
@@ -641,7 +641,7 @@ func TestBindAgentSessionIDOnlyBindsTheLaunchItAnswers(t *testing.T) {
 	// A restart clears the id and moves the launch on; an answer from the
 	// launch before it names the conversation the restart dropped.
 	restarted := created.CreatedAt.Add(time.Minute)
-	testenv.Must(t, st.RestartAgent("a", "", restarted))
+	testenv.Must(t, st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: restarted}, true))
 	bound, err = st.BindAgentSessionID("a", "stale", created.AgentLaunchedAt)
 	testenv.Must(t, err)
 	if bound {
@@ -1214,7 +1214,7 @@ func TestReportAgentSessionIDFollowsTheLaunchInThePane(t *testing.T) {
 	}
 
 	restarted := revived.Add(time.Minute)
-	testenv.Must(t, st.RestartAgent("a", "", restarted))
+	testenv.Must(t, st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: restarted}, true))
 	if got := report("finalized", LaunchStamp(revived)); got != ReportStale {
 		t.Fatalf("a shutdown report after a restart: got %v, want stale", got)
 	}

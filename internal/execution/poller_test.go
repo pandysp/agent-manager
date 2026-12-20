@@ -1282,7 +1282,7 @@ func TestCaptureAgentSessionIDsKeepsAConversationRetiredDuringThePass(t *testing
 	if _, err := st.BindAgentSessionID("sess-A", "A-id", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Must(t, st.RestartAgent("sess-A", "", time.Now()))
+	testenv.Must(t, st.RecordRelaunch(store.Session{ID: "sess-A", AgentLaunchedAt: time.Now()}, true))
 
 	stale := []store.Session{sessA, sessB}
 	p := &Runner{store: st, sessionStores: map[string]string{"codex": "codex"}}
@@ -1320,7 +1320,7 @@ func TestCaptureAgentSessionIDsSkipsARetiredConversation(t *testing.T) {
 	writeCodexRollout(t, filepath.Join(codexHome, "sessions", "rollout-new.jsonl"), "new-id", cwd, restarted.Add(time.Second))
 
 	testenv.Must(t, st.CreateSession(store.Session{ID: "sess", Name: "s", Tool: "codex", Cwd: cwd, Group: "g", Status: "idle", CreatedAt: created, AgentSessionID: "old-id"}))
-	testenv.Must(t, st.RestartAgent("sess", "", restarted))
+	testenv.Must(t, st.RecordRelaunch(store.Session{ID: "sess", AgentLaunchedAt: restarted}, true))
 	// The pre-launch snapshot holds what the store had before the restart;
 	// the fresh rollout is unseen, so it qualifies.
 	testenv.Must(t, st.SetRelaunchSnapshot("sess", map[string]int64{"old-id": oldMtime.UnixNano()}))
@@ -1366,7 +1366,7 @@ func TestCaptureAgentSessionIDsDropsAnAnswerARestartOutran(t *testing.T) {
 	// capture candidate and the old rollout is the answer it will find.
 	snapshot, err := st.Get("sess")
 	testenv.Must(t, err)
-	testenv.Must(t, st.RestartAgent("sess", "", time.Now()))
+	testenv.Must(t, st.RecordRelaunch(store.Session{ID: "sess", AgentLaunchedAt: time.Now()}, true))
 
 	p := &Runner{store: st, sessionStores: map[string]string{"codex": "codex"}}
 	captured, err := p.captureAgentSessionIDs([]store.Session{snapshot}, map[string]tmux.Pane{"sess": {PID: 7}}, p.holdGeneration())

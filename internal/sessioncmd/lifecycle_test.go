@@ -466,6 +466,30 @@ func TestFailedRestartLeavesLaunchInputForRevive(t *testing.T) {
 
 // The last screen is saved between reading the request and killing the
 // pane. A second manager must not launch into that gap.
+func TestLateRestartFailureKeepsTheOldConversationAndItsInput(t *testing.T) {
+	h := newSessionHarness(t)
+	sess := store.Session{ID: "restarted", Name: "restarted", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead,
+		AgentSessionID: "old-conversation", PendingInputs: []string{"setup note"}}
+	testenv.Must(t, h.store.CreateSession(sess))
+	db, err := sql.Open("sqlite", filepath.Join(h.sessions.configDir, "state.db"))
+	testenv.Must(t, err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TRIGGER refuse_ack BEFORE UPDATE OF acked ON sessions WHEN NEW.id = 'restarted' BEGIN SELECT RAISE(ABORT, 'ack write refused'); END")
+	testenv.Must(t, err)
+	owner, rec := recordingLifecycle(t, h)
+	if _, err := owner.Restart(sess, PaneSize{Width: 80, Height: 24}); err == nil || !strings.Contains(err.Error(), "ack write refused") {
+		t.Fatalf("restart: %v", err)
+	}
+	if len(rec.Events()) != 0 {
+		t.Errorf("announced a launch that never committed: %v", eventNames(rec.Events()))
+	}
+	got, err := h.store.Get(sess.ID)
+	testenv.Must(t, err)
+	if h.driver.Exists(sess.ID) || got.AgentSessionID != sess.AgentSessionID || !got.AgentLaunchedAt.IsZero() || !slices.Equal(got.PendingInputs, sess.PendingInputs) {
+		t.Fatalf("failed restart left conversation %q, launch %v, inputs %q", got.AgentSessionID, got.AgentLaunchedAt, got.PendingInputs)
+	}
+}
+
 func TestEndHoldsTheSessionThroughTheKill(t *testing.T) {
 	for _, action := range []string{store.AfterTurnArchive, store.AfterTurnKill} {
 		t.Run(action, func(t *testing.T) {
@@ -572,13 +596,8 @@ func TestRelaunchKillsTheNewPaneWhenItsLaunchCannotPersist(t *testing.T) {
 	sess := store.Session{ID: "phoenix1", Name: "phoenix", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead}
 	testenv.Must(t, h.store.CreateSession(sess))
 	tool := runtime.Config.Tools[sess.Tool]
-	bind := func(launchedAt time.Time) error {
-		if err := h.store.Delete(sess.ID); err != nil {
-			return err
-		}
-		return h.store.SetAgentLaunchedAt(sess.ID, launchedAt)
-	}
-	_, err = lifecycle.launchExisting(sess, tool, "sleep 30", PaneSize{Width: 80, Height: 24}, false, false, "", sess.AgentSessionID, bind)
+	testenv.Must(t, h.store.Delete(sess.ID))
+	_, err = lifecycle.launchExisting(sess, tool, "sleep 30", PaneSize{Width: 80, Height: 24}, false, false, "", sess.AgentSessionID)
 	if !errors.Is(err, store.ErrSessionGone) {
 		t.Fatalf("relaunch error = %v, want ErrSessionGone", err)
 	}

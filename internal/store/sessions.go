@@ -614,7 +614,7 @@ func LaunchStamp(launchedAt time.Time) int64 {
 	return encodeTime(launchedAt)
 }
 
-// BindRestart mirrors RestartAgent in a loaded row. Launch inputs belong to
+// BindRestart mirrors a restart in a loaded row. Launch inputs belong to
 // the conversation that was left behind. Inbox messages belong to the row.
 func (sess *Session) BindRestart(agentSessionID string, launchedAt time.Time) {
 	if sess.AgentSessionID != "" {
@@ -626,21 +626,22 @@ func (sess *Session) BindRestart(agentSessionID string, launchedAt time.Time) {
 	sess.PendingInputClaimed = false
 }
 
-// RestartAgent rebinds a session to a fresh agent run: the conversation it
-// was resuming is retired, the new one (empty until capture for tools that
-// mint their own id) takes its place, and the launch clock moves to now.
-func (s *Store) RestartAgent(id, agentSessionID string, launchedAt time.Time) error {
-	res, err := s.db.Exec(
-		`UPDATE sessions SET
-			retired_agent_session_id = CASE WHEN agent_session_id != '' THEN agent_session_id ELSE retired_agent_session_id END,
-			agent_session_id = ?,
-			agent_launched_at = ?,
-			pending_inputs = '[]', pending_claimed = 0
-		 WHERE id = ?`, agentSessionID, encodeTime(launchedAt), id)
+// RecordRelaunch publishes a new pane in one write before the start hook.
+// A failed restart must leave the previous conversation and its launch
+// inputs available for revival.
+func (s *Store) RecordRelaunch(sess Session, restart bool) error {
+	query := `UPDATE sessions SET tmux_socket = ?, status = ?, last_status_at = ?, acked = 0, agent_launched_at = ?`
+	args := []any{sess.TmuxSocket, status.Starting, encodeTime(time.Now()), encodeTime(sess.AgentLaunchedAt)}
+	if restart {
+		query += `, retired_agent_session_id = CASE WHEN agent_session_id != '' THEN agent_session_id ELSE retired_agent_session_id END,
+			agent_session_id = ?, pending_inputs = '[]', pending_claimed = 0`
+		args = append(args, sess.AgentSessionID)
+	}
+	res, err := s.db.Exec(query+" WHERE id = ?", append(args, sess.ID)...)
 	if err != nil {
 		return err
 	}
-	return requireRow(res, id)
+	return requireRow(res, sess.ID)
 }
 
 // SetAgentLaunchedAt records when the agent now in the pane started, without

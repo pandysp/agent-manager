@@ -39,7 +39,7 @@ func TestCompleteAfterTurnOnlyRetiresTheEndedLaunch(t *testing.T) {
 			testenv.Must(t, err)
 			// A replacement request matters only if it came from a new launch.
 			if restarted {
-				testenv.Must(t, st.RestartAgent(row.ID, "next", now.Add(time.Second)))
+				testenv.Must(t, st.RecordRelaunch(Session{ID: row.ID, AgentSessionID: "next", AgentLaunchedAt: now.Add(time.Second)}, true))
 			}
 			testenv.Must(t, st.RequestAfterTurn(row.ID, AfterTurnArchive, now.Add(2*time.Second)))
 			got, err := st.CompleteAfterTurn(ending)

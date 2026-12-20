@@ -396,14 +396,16 @@ func (l *Lifecycle) revive(id string, pane PaneSize, reason, resume string) (Rel
 	}
 	chosen := sess
 	chosen.AgentSessionID = conversation
-	result, err := l.launchExisting(sess, tool, launch.ReviveCommand(tool, conversation), pane, degraded(chosen), override.id == "", reason, conversation, func(at time.Time) error {
-		return l.runtime.Store.SetAgentLaunchedAt(sess.ID, at)
-	})
+	result, err := l.launchExisting(sess, tool, launch.ReviveCommand(tool, conversation), pane, degraded(chosen), override.id == "", reason, conversation)
 	if err != nil {
 		return result, err
 	}
 	if result.Session, err = override.adopt(l.runtime.Store, result.Session, result.LaunchedAt); err != nil {
-		_, cleanupErr := l.stopFailedLaunch(result.Session, true)
+		// Roll back the conversation the start hook announced, even
+		// though the store still points at the previous one.
+		started := result.Session
+		started.AgentSessionID = conversation
+		_, cleanupErr := l.stopFailedLaunch(started, true)
 		return RelaunchResult{}, errors.Join(err, cleanupErr)
 	}
 	return result, nil
@@ -446,17 +448,12 @@ func (l *Lifecycle) Restart(listed store.Session, pane PaneSize) (RelaunchResult
 	if err := SnapshotRelaunch(l.runtime.Store, sess, tool, agentSessionID); err != nil {
 		return RelaunchResult{}, err
 	}
-	result, err := l.launchExisting(sess, tool, baseCommand, pane, false, false, lifecyclehook.ReasonRestart, agentSessionID, func(at time.Time) error {
-		return l.runtime.Store.RestartAgent(sess.ID, agentSessionID, at)
-	})
-	if err == nil {
-		result.Session.BindRestart(agentSessionID, result.LaunchedAt)
-	}
+	result, err := l.launchExisting(sess, tool, baseCommand, pane, false, false, lifecyclehook.ReasonRestart, agentSessionID)
 	result.Conversation = agentSessionID
 	return result, err
 }
 
-func (l *Lifecycle) launchExisting(sess store.Session, tool config.Tool, baseCommand string, pane PaneSize, degraded, injectPicker bool, reason, conversation string, bind func(time.Time) error) (result RelaunchResult, launchErr error) {
+func (l *Lifecycle) launchExisting(sess store.Session, tool config.Tool, baseCommand string, pane PaneSize, degraded, injectPicker bool, reason, conversation string) (RelaunchResult, error) {
 	launchedAt := time.Now()
 	profile, err := l.runtime.Store.LaunchEnv(sess.Environment)
 	if err != nil {
@@ -473,35 +470,21 @@ func (l *Lifecycle) launchExisting(sess store.Session, tool config.Tool, baseCom
 	if err := l.createPane(sess, command, env, size); err != nil {
 		return RelaunchResult{}, err
 	}
-	var announced bool
-	stopped := sess
-	defer func() {
-		if launchErr != nil {
-			_, cleanupErr := l.stopFailedLaunch(stopped, announced)
-			if cleanupErr != nil {
-				launchErr = errors.Join(launchErr, fmt.Errorf("stop failed launch of %s: %w", sess.Name, cleanupErr))
-			}
-		}
-	}()
-	if err := bind(launchedAt); err != nil {
-		return RelaunchResult{}, err
+	sess.Status, sess.Acked = status.Starting, false
+	sess.AgentLaunchedAt = launchedAt
+	sess.TmuxSocket = l.runtime.Driver.SocketPath()
+	restart := reason == lifecyclehook.ReasonRestart
+	if restart {
+		sess.BindRestart(conversation, launchedAt)
 	}
-	if err := l.runtime.Store.SetTmuxSocket(sess.ID, l.runtime.Driver.SocketPath()); err != nil {
-		return RelaunchResult{}, err
+	if err := l.runtime.Store.RecordRelaunch(sess, restart); err != nil {
+		_, cleanupErr := l.stopFailedLaunch(sess, false)
+		return RelaunchResult{}, errors.Join(err, cleanupErr)
 	}
 	labelErr := l.setLabel(sess.ID, SessionLabel(sess.Group, sess.Name))
-	if err := l.runtime.Store.UpdateStatus(sess.ID, status.Starting); err != nil {
-		return RelaunchResult{}, err
-	}
-	sess.Status = status.Starting
-	sess.AgentLaunchedAt = launchedAt
 	started := sess
 	started.AgentSessionID = conversation
 	l.emitStart(started, reason)
-	announced, stopped = true, started
-	if err := l.runtime.Store.SetAcked(sess.ID, false); err != nil {
-		return RelaunchResult{}, err
-	}
 	if injectPicker && sess.AgentSessionID == "" && tool.ResumePickerKeys != "" {
 		InjectPickerKeys(l.runtime.Driver, sess.ID, tool)
 	}
