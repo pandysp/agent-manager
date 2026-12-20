@@ -43,14 +43,7 @@ func checkUnconfirmedPaste(t *testing.T, fault string) {
 	id := sendFrom(t, m, sender, sess.ID, "run tests")
 	pane := settledPane(t, m, sess.ID, "❯")
 
-	real, err := exec.LookPath("tmux")
-	testenv.Must(t, err)
-	dir := t.TempDir()
-	script := "#!/bin/sh\nreal=" + tmux.ShellQuote(real) + "\ncase \"$*\" in " + fault + ";; esac\nexec \"$real\" \"$@\"\n"
-	testenv.Must(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	m.poller.tmux, err = tmux.NewWithSocket(testSocket)
-	testenv.Must(t, err)
+	interceptDelivery(t, m.poller, fault)
 	if _, err := m.poller.maybeDeliverInbox(sess, pane, status.Idle, true); err == nil {
 		t.Fatal("expected a failed confirmation")
 	}
@@ -60,10 +53,51 @@ func checkUnconfirmedPaste(t *testing.T, fault string) {
 	}
 }
 
+func interceptDelivery(t *testing.T, poller *Runner, fault string) {
+	t.Helper()
+	real, err := exec.LookPath("tmux")
+	testenv.Must(t, err)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nreal=" + tmux.ShellQuote(real) + "\ncase \"$*\" in " + fault + ";; esac\nexec \"$real\" \"$@\"\n"
+	testenv.Must(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	poller.tmux, err = tmux.NewWithSocket(testSocket)
+	testenv.Must(t, err)
+}
+
+const slowSnapshot = "*'capture-pane -p -S -1 '*) exec sleep 10"
+
+// If the optional history read stalls, use the echo the composer already
+// reported. An unchanged collapsed paste still needs Enter a second time.
+func TestInboxRetriesACollapsedPasteAfterASlowSnapshot(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	m := buildModel(t)
+	sess := spawnedSession(t, m, "claude-plain")
+	sender := senderSession(t, m)
+	id := sendFrom(t, m, sender, sess.ID, "run tests")
+	pane := settledPane(t, m, sess.ID, "Try ")
+	interceptDelivery(t, m.poller, slowSnapshot)
+	if _, err := m.poller.maybeDeliverInbox(sess, pane, status.Idle, true); err != nil {
+		t.Fatal(err)
+	}
+	if state := messageStatus(t, m, sender, id); state.State != "delivered" {
+		t.Fatalf("receipt after retry = %+v", state)
+	}
+	if after := composerHoldsPaste(t, m, sess.ID); after != "" {
+		t.Fatalf("paste still there after retry:\n%s", after)
+	}
+}
+
 // A fresh draft may replace the paste between two reads of the composer.
 // A second Enter would submit that text on the user's behalf.
 func TestInboxDoesNotSubmitTheNextDraft(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
+	t.Run("with snapshot", func(t *testing.T) { checkNewDraft(t, "") })
+	t.Run("slow snapshot", func(t *testing.T) { checkNewDraft(t, slowSnapshot) })
+}
+
+func checkNewDraft(t *testing.T, fault string) {
+	t.Helper()
 	m := buildModel(t)
 	cfg, err := config.Default()
 	testenv.Must(t, err)
@@ -80,6 +114,9 @@ func TestInboxDoesNotSubmitTheNextDraft(t *testing.T) {
 	sender := senderSession(t, m)
 	id := sendFrom(t, m, sender, sess.ID, "rebase on main\nthen run the suite")
 	pane := settledPane(t, m, sess.ID, "❯")
+	if fault != "" {
+		interceptDelivery(t, m.poller, fault)
+	}
 	_, err = m.poller.maybeDeliverInbox(sess, pane, status.Waiting, true)
 	after := settledPane(t, m, sess.ID, "my new draft")
 	if strings.Contains(after, "!extra") {

@@ -207,11 +207,14 @@ compare-and-set before the paste and records it delivered, unsubmitted or
 dropped after. Before retrying Enter, the driver checks that the pane still
 shows the same nonempty lines as just before the first Enter. A tool can
 take Enter as a line break. The extra capture is time-limited and skipped
-if the first Enter needs the remaining time. A changed draft blocks the
-retry. A paste that times out in flight or a submission that cannot be
-confirmed reads as unsubmitted. It is never pasted again. Text still in the
-composer holds the queue. The gate reads the composer from one capture
-that carries the caret (`tmux.CaretFrame`). `status.ComposerHoldsDraft` counts text
+if the first Enter needs the remaining time. If that capture times out,
+only the earlier echo of the paste or its collapsed label can justify a
+retry. The visible text and row breaks must still match. A changed draft
+blocks the retry. A paste that times out in flight or a submission that
+cannot be confirmed reads as unsubmitted. It is never pasted again.
+Text still in the composer holds the queue. The gate reads the composer
+from one capture that carries the caret (`tmux.CaretFrame`).
+`status.ComposerHoldsDraft` counts text
 on the composer row wherever the caret sits, for every tool. The hint a
 tool draws into its empty composer is not text: it is told by a faint,
 italic or bright-black pen, or by the wording `input_placeholder` matches.

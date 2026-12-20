@@ -57,13 +57,12 @@ func (d *Driver) SendTextContext(ctx context.Context, id, text string) (SendResu
 var ErrUnsubmitted = errors.New("could not confirm submission of the pasted text")
 
 // SubmitTextContext is SendTextContext for a caller that can read the
-// session's composer: drafted reports whether it holds text, and must report
-// false before the paste. A composer it cannot read proves no submit, so its
-// error is returned rather than taken for an empty composer. A tool may draw
-// the paste as a collapsed placeholder rather than its text, and may swallow
-// the Enter after it, so the composer filling is taken as the echo and the
-// composer emptying as the submit.
-func (d *Driver) SubmitTextContext(ctx context.Context, id, text string, drafted func() (bool, error)) (SendResult, error) {
+// session's composer. drafted returns the plain pane when the composer
+// holds text and an empty string otherwise. It must start empty.
+// A tool may collapse a paste into a label or swallow the first Enter,
+// so a filled composer counts as an echo and an empty one as a submit.
+// An unreadable composer proves neither.
+func (d *Driver) SubmitTextContext(ctx context.Context, id, text string, drafted func() (string, error)) (SendResult, error) {
 	target := PaneTarget(id)
 	release, err := enterPaneSendGate(ctx, d.socket, target)
 	if err != nil {
@@ -182,7 +181,7 @@ const (
 // writes reach one pty, and a pane too busy to read between them takes the
 // carriage return as part of the bracketed paste rather than as a submit,
 // stranding the message in the composer.
-func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, drafted func() (bool, error)) (SendResult, error) {
+func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, drafted func() (string, error)) (SendResult, error) {
 	target := PaneTarget(id)
 	before, captureErr := d.capturePlainContext(ctx, target)
 	if err := ctx.Err(); err != nil {
@@ -192,17 +191,21 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	if err != nil {
 		return result, err
 	}
-	var pasted string
+	var pasted, echo string
+	var echoOnly bool
 	if captureErr != nil {
 		// Without a baseline, text already on screen reads as the new paste,
 		// so the pane gets the whole window to draw it rather than a match.
 		err = pause(ctx, echoWait)
-	} else if err = d.awaitPasteEchoContext(ctx, target, before, text, drafted); err == nil {
+	} else if echo, err = d.awaitPasteEchoContext(ctx, target, before, text, drafted); err == nil {
 		// Use the existing settle time for the optional snapshot. Adding
 		// a wait here gives an attached user longer to replace the paste.
 		enterAt := time.Now().Add(pasteSettle)
 		if drafted != nil {
 			pasted, captureErr = d.retrySnapshot(ctx, target, enterAt)
+			if errors.Is(captureErr, context.DeadlineExceeded) {
+				pasted, echoOnly = echo, true
+			}
 		}
 		err = pause(ctx, time.Until(enterAt))
 	}
@@ -218,14 +221,14 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 		return result, nil
 	}
 	// Only retries need the extra capture. A single Enter can still succeed.
-	if err := d.confirmSubmit(ctx, target, before, pasted, drafted); err != nil {
+	if err := d.confirmSubmit(ctx, target, before, pasted, echoOnly, drafted); err != nil {
 		return result, errors.Join(err, captureErr)
 	}
 	return result, nil
 }
 
 // An echo can be the first few characters of a paste. Give the composer
-// another frame to wrap or collapse it. A slow read costs only the retry.
+// another frame to wrap or collapse it without delaying the first Enter.
 func (d *Driver) retrySnapshot(ctx context.Context, target string, enterAt time.Time) (string, error) {
 	if deadline, ok := ctx.Deadline(); ok && deadline.Sub(enterAt) <= submitWait {
 		return "", nil
@@ -246,14 +249,20 @@ func (d *Driver) retrySnapshot(ctx context.Context, target string, enterAt time.
 
 // Retry only while the pane still shows the paste as it was drawn
 // before the first Enter. Occupancy alone cannot identify the paste.
-func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted string, drafted func() (bool, error)) error {
+func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted string, echoOnly bool, drafted func() (string, error)) error {
+	// If the extra capture missed its deadline, only an exact match
+	// with a visible echo can justify a retry. No scroll can be proved.
 	var history string
-	switch strings.Count(pasted, "\n") - strings.Count(before, "\n") {
-	case 1:
-		history, pasted, _ = strings.Cut(pasted, "\n")
-	case 0: // no history yet
-	default:
-		pasted = "" // no reliable frame after a resize
+	if echoOnly {
+		pasted, before = echoText(pasted), echoText(before)
+	} else {
+		switch strings.Count(pasted, "\n") - strings.Count(before, "\n") {
+		case 1:
+			history, pasted, _ = strings.Cut(pasted, "\n")
+		case 0: // no history yet
+		default:
+			pasted = "" // no reliable frame after a resize
+		}
 	}
 	if slices.Equal(nonemptyLines(pasted), nonemptyLines(before)) {
 		pasted = ""
@@ -272,9 +281,15 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted strin
 		if err != nil {
 			return err
 		}
-		if !slices.Equal(nonemptyLines(current), nonemptyLines(pasted)) {
+		var unchanged bool
+		if echoOnly {
+			unchanged = echoText(current) == pasted
+		} else {
+			unchanged = slices.Equal(nonemptyLines(current), nonemptyLines(pasted))
+		}
+		if !unchanged {
 			changed := fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
-			if try != 1 || !lineBreakScrolled(before, pasted, current) {
+			if echoOnly || try != 1 || !lineBreakScrolled(before, pasted, current) {
 				return changed
 			}
 			// An identical earlier history row could hide a deleted line.
@@ -294,6 +309,17 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted strin
 			return err
 		}
 	}
+}
+
+// A styled capture can keep background padding that a plain capture
+// drops. psmux can also omit trailing blank rows. Keep every other row
+// boundary and space, including indentation and blank lines in a draft.
+func echoText(pane string) string {
+	rows := strings.Split(pane, "\n")
+	for i := range rows {
+		rows[i] = strings.TrimRight(rows[i], " \r")
+	}
+	return strings.TrimRight(strings.Join(rows, "\n"), "\n")
 }
 
 // A line break in a full pane scrolls one transcript row off the top.
@@ -332,7 +358,7 @@ func nonemptyLines(pane string) []string {
 // it clears the composer, and an Enter pressed then lands on the empty
 // prompt that follows. A pane it cannot capture could be redrawing, so its
 // error is returned rather than taken for a still pane.
-func (d *Driver) composerCleared(ctx context.Context, target string, drafted func() (bool, error)) (bool, error) {
+func (d *Driver) composerCleared(ctx context.Context, target string, drafted func() (string, error)) (bool, error) {
 	now := time.Now()
 	deadline, last := now.Add(submitWait), now.Add(submitCap)
 	pane, err := d.capturePlainContext(ctx, target)
@@ -348,10 +374,10 @@ func (d *Driver) composerCleared(ctx context.Context, target string, drafted fun
 		if err != nil {
 			return false, err
 		}
-		if !typed && emptied {
+		if typed == "" && emptied {
 			return true, nil
 		}
-		emptied = !typed
+		emptied = typed == ""
 		now = time.Now()
 		if !emptied && (now.After(deadline) || now.After(last)) {
 			return false, nil
@@ -377,26 +403,35 @@ func (d *Driver) composerCleared(ctx context.Context, target string, drafted fun
 // not at all, is released at the cap and submits the way it did before,
 // unless the caller can see its composer fill. A composer read that fails
 // here only costs the early release; confirmSubmit is what reports it.
-func (d *Driver) awaitPasteEchoContext(ctx context.Context, target, before, text string, drafted func() (bool, error)) error {
+func (d *Driver) awaitPasteEchoContext(ctx context.Context, target, before, text string, drafted func() (string, error)) (string, error) {
 	opening := MessageOpening(text)
 	if opening == "" {
-		return nil
+		return "", nil
 	}
 	was := strings.Count(before, opening)
+	// Seeing the opening can release Enter, but a prefix on its own
+	// cannot identify a draft for a retry. A tool that shows a label
+	// instead reports it through the composer's own capture.
+	echo := func(pane string) string {
+		if strings.Count(pane, opening) > was && strings.Count(pane, text) <= strings.Count(before, text) {
+			return ""
+		}
+		return pane
+	}
 	deadline := time.Now().Add(echoWait)
 	for {
 		if pane, err := d.capturePlainContext(ctx, target); err == nil && strings.Count(pane, opening) > was {
-			return nil
+			return echo(pane), nil
 		} else if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 		if drafted != nil {
-			if typed, err := drafted(); err == nil && typed {
-				return nil
+			if pane, err := drafted(); err == nil && pane != "" {
+				return echo(pane), nil
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil
+			return "", nil
 		}
 		timer := time.NewTimer(echoPoll)
 		select {
@@ -404,7 +439,7 @@ func (d *Driver) awaitPasteEchoContext(ctx context.Context, target, before, text
 			if !timer.Stop() {
 				<-timer.C
 			}
-			return ctx.Err()
+			return "", ctx.Err()
 		case <-timer.C:
 		}
 	}
