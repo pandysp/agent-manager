@@ -67,7 +67,17 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	if !ready || !launchPromptTaken(sess, region) {
 		return false, nil
 	}
-	claimed, err := p.store.ClaimPendingInput(sess.ID, input)
+	// A relaunch creates its pane before recording the new launch. Keep
+	// that pane from replacing the one we just checked mid-delivery.
+	release, err := p.store.LockSessionRun(sess.ID)
+	if errors.Is(err, store.ErrRunBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	claimed, err := p.store.ClaimPendingInput(sess, input)
 	if err != nil {
 		return false, fmt.Errorf("claim pending input for %s: %w", sess.Name, err)
 	}

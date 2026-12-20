@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +350,55 @@ func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	testenv.Must(t, err)
 	if len(restarted.Session.PendingInputs) != 0 {
 		t.Fatal("the next conversation inherited the launch note")
+	}
+}
+
+// A fresh conversation must not receive the previous launch's input,
+// even when no end was requested. Ordinary revive keeps that input.
+func TestOnlyRevivingTheSameConversationKeepsLaunchInput(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	for _, action := range []string{"restart", "switch", "revive"} {
+		t.Run(action, func(t *testing.T) {
+			h := newSessionHarness(t)
+			created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Tool: "reporter", Prompt: "/review"})
+			testenv.Must(t, err)
+			waitForSessionOutput(t, h.sessions, h.caller.ID, created.ID, "launched")
+			waitForAgentGone(t, h.driver, created.ID)
+			testenv.Must(t, h.store.SetAgentSessionID(created.ID, "conv-old"))
+			before, err := h.store.Get(created.ID)
+			testenv.Must(t, err)
+			if len(before.PendingInputs) == 0 {
+				t.Fatalf("missing launch note: %q", before.PendingInputs)
+			}
+			_, err = h.sessions.Send(h.caller.ID, created.ID, "next task")
+			testenv.Must(t, err)
+			owner, err := NewLifecycle(harnessRuntime(t, h))
+			testenv.Must(t, err)
+			var result RelaunchResult
+			switch action {
+			case "restart":
+				result, err = owner.Restart(before, PaneSize{Width: 80, Height: 24})
+			case "switch":
+				result, err = owner.ReviveConversation(before, PaneSize{}, "conv-new")
+			case "revive":
+				result, err = owner.Revive(before, PaneSize{})
+			}
+			testenv.Must(t, err)
+			row, err := h.store.Get(created.ID)
+			testenv.Must(t, err)
+			var want []string
+			if action == "revive" {
+				want = before.PendingInputs
+			}
+			for _, got := range []store.Session{row, result.Session} {
+				if !slices.Equal(got.PendingInputs, want) || got.PendingInputClaimed {
+					t.Fatalf("%s left pending inputs %q, claimed=%v", action, got.PendingInputs, got.PendingInputClaimed)
+				}
+			}
+			if queued, err := h.store.QueuedCount(created.ID); err != nil || queued != 1 {
+				t.Fatalf("session mail after %s = %d, %v", action, queued, err)
+			}
+		})
 	}
 }
 

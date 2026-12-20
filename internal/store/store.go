@@ -61,10 +61,10 @@ func Open(path string) (*Store, error) {
 	return store, nil
 }
 
-// ErrRunBusy means another manager is already ending or relaunching the session.
-var ErrRunBusy = errors.New("already ending or restarting, try again")
+// ErrRunBusy means a change to the pane is already in progress.
+var ErrRunBusy = errors.New("busy ending, relaunching or sending launch input, try again")
 
-// LockSessionRun serializes an end with a restart, revive or restore, even
+// LockSessionRun serializes ends, relaunches and launch input delivery, even
 // from a separate CLI process. Keep a stable file per session: unlinking
 // a lock can let the next caller lock a different file under the same name.
 func (s *Store) LockSessionRun(id string) (func(), error) {

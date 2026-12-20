@@ -83,6 +83,34 @@ func TestPendingInputCountsAsSentOnceTheComposerEmpties(t *testing.T) {
 	}
 }
 
+// A restart can create its pane before recording the new launch. A
+// plain revive keeps the input, but only a poll of that new pane may send it.
+func TestPendingInputWaitsForAPollOfTheNewRun(t *testing.T) {
+	m := buildModel(t)
+	if err := m.spawnSession("send-tool", "worker", t.TempDir(), "", "old prompt", false, false); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := m.store.Get(m.sessionRows()[0].ID)
+	testenv.Must(t, err)
+	pane := settledPane(t, m, sess.ID, "❯")
+	release, err := m.store.LockSessionRun(sess.ID)
+	testenv.Must(t, err)
+	sent, err := m.poller.maybeSendPendingInput(sess, pane, true)
+	release()
+	if sent || err != nil {
+		t.Fatalf("delivery during relaunch = %v, %v", sent, err)
+	}
+	testenv.Must(t, m.store.SetAgentLaunchedAt(sess.ID, time.Now()))
+	if sent, err := m.poller.maybeSendPendingInput(sess, pane, true); sent || err != nil {
+		t.Fatalf("delivery from a stale poll = %v, %v", sent, err)
+	}
+	current, err := m.store.Get(sess.ID)
+	testenv.Must(t, err)
+	if sent, err := m.poller.maybeSendPendingInput(current, pane, true); !sent || err != nil {
+		t.Fatalf("delivery after revive = %v, %v", sent, err)
+	}
+}
+
 // A launch input left behind the opening prompt would start another turn in
 // a session that asked to end after this one.
 func TestPendingInputWaitsBehindAnEndAfterTheTurn(t *testing.T) {
@@ -341,7 +369,7 @@ func TestInboxDeliveryReadsTheRecipientAsWorking(t *testing.T) {
 			// A launch input is typed ahead of anything queued, so the one the
 			// spawn left goes first, the way it did long ago in a session at rest.
 			for _, input := range sess.PendingInputs {
-				if claimed, err := m.store.ClaimPendingInput(sess.ID, input); err != nil || !claimed {
+				if claimed, err := m.store.ClaimPendingInput(sess, input); err != nil || !claimed {
 					t.Fatalf("claim launch input: claimed=%v err=%v", claimed, err)
 				}
 				if _, err := m.store.ConsumeClaimedPendingInput(sess.ID, input); err != nil {

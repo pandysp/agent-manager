@@ -450,10 +450,7 @@ func (l *Lifecycle) Restart(listed store.Session, pane PaneSize) (RelaunchResult
 		return l.runtime.Store.RestartAgent(sess.ID, agentSessionID, at)
 	})
 	if err == nil {
-		if result.Session.AgentSessionID != "" {
-			result.Session.RetiredAgentSessionID = result.Session.AgentSessionID
-		}
-		result.Session.AgentSessionID = agentSessionID
+		result.Session.BindRestart(agentSessionID, result.LaunchedAt)
 	}
 	result.Conversation = agentSessionID
 	return result, err

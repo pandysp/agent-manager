@@ -558,7 +558,7 @@ func (s *Store) AdoptRevivedConversation(id, tool, agentSessionID string, launch
 		return err
 	}
 	res, err := tx.Exec(
-		`UPDATE sessions SET agent_session_id = ?, relaunch_snapshot = ''
+		`UPDATE sessions SET agent_session_id = ?, relaunch_snapshot = '', pending_inputs = '[]', pending_claimed = 0
 		 WHERE id = ? AND tool = ? AND agent_launched_at = ?`,
 		agentSessionID, id, tool, launch)
 	if err != nil {
@@ -616,6 +616,18 @@ func LaunchStamp(launchedAt time.Time) int64 {
 	return encodeTime(launchedAt)
 }
 
+// BindRestart mirrors RestartAgent in a loaded row. Launch inputs belong to
+// the conversation that was left behind. Inbox messages belong to the row.
+func (sess *Session) BindRestart(agentSessionID string, launchedAt time.Time) {
+	if sess.AgentSessionID != "" {
+		sess.RetiredAgentSessionID = sess.AgentSessionID
+	}
+	sess.AgentSessionID = agentSessionID
+	sess.AgentLaunchedAt = launchedAt
+	sess.PendingInputs = nil
+	sess.PendingInputClaimed = false
+}
+
 // RestartAgent rebinds a session to a fresh agent run: the conversation it
 // was resuming is retired, the new one (empty until capture for tools that
 // mint their own id) takes its place, and the launch clock moves to now.
@@ -624,7 +636,8 @@ func (s *Store) RestartAgent(id, agentSessionID string, launchedAt time.Time) er
 		`UPDATE sessions SET
 			retired_agent_session_id = CASE WHEN agent_session_id != '' THEN agent_session_id ELSE retired_agent_session_id END,
 			agent_session_id = ?,
-			agent_launched_at = ?
+			agent_launched_at = ?,
+			pending_inputs = '[]', pending_claimed = 0
 		 WHERE id = ?`, agentSessionID, encodeTime(launchedAt), id)
 	if err != nil {
 		return err
