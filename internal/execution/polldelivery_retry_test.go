@@ -15,6 +15,27 @@ import (
 	"github.com/YoanWai/agent-manager/internal/tmux"
 )
 
+// Muse can put the editor beside the marker or below it. A hint
+// starts at the empty caret. A caret parked past it gives no margin.
+func TestComposerPadding(t *testing.T) {
+	for _, tc := range []struct {
+		pane, marker string
+		x, y         int
+		want         string
+	}{
+		{"  ┃  Ask anything…", "  ┃", 5, 0, "  "},
+		{"  ┃", "  ┃", 5, 0, "  "},
+		{"  ┃  Ask anything…", "  ┃", 8, 0, ""},
+		{"❯\n  Type @ to search and insert workspace file paths", "❯", 2, 1, "\n  "},
+		{"❯\n\n───", "❯", 2, 1, "\n  "},
+		{"❯\n───", "❯", 2, 0, ""},
+	} {
+		if got := composerPadding(tc.pane, tc.marker, tc.x, tc.y); got != tc.want {
+			t.Errorf("padding in %q at %d,%d = %q, want %q", tc.pane, tc.x, tc.y, got, tc.want)
+		}
+	}
+}
+
 // The pane can receive the text even when the paste acknowledgement
 // or the first read after Enter never reaches the driver.
 func TestInboxDoesNotAdviseResendingAnUnconfirmedPaste(t *testing.T) {

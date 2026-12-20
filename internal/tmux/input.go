@@ -58,11 +58,12 @@ func (d *Driver) SendTextContext(ctx context.Context, id, text string) (SendResu
 var ErrUnsubmitted = errors.New("could not confirm submission of the pasted text")
 
 // Draft pairs the plain pane with a line of draft text from the same
-// capture, without the tool's prompt marker. Its zero value means empty.
+// capture, without the tool's prompt marker. An empty Line means no draft.
 type Draft struct {
-	Pane   string
-	Line   string
-	Marker string // The actual prompt prefix. An unmarked editor reports "".
+	Pane    string
+	Line    string
+	Marker  string // The actual prompt prefix. An unmarked editor reports "".
+	Padding string // Space from the marker to the empty caret, if measured.
 }
 
 // SubmitTextContext is SendTextContext for a caller that can read the
@@ -357,10 +358,27 @@ func (d Draft) pasteCount(rows []string, text string, before []string) int {
 	default:
 		edge = ""
 	}
+	padding, below := strings.CutPrefix(d.Padding, "\n")
+	margin := -1
+	if below {
+		marker, margin = padding, len(padding)
+	} else if padding != "" {
+		margin = 0 // stripped along with the gutter below
+	}
 	var block []string
 	n := 0
 	for i, row := range rows {
-		if edge != "" {
+		if edge == "┃" && padding != "" {
+			// A blank gutter row can lose all its trailing spaces.
+			if row == d.Marker {
+				row = ""
+			} else if body, ok := strings.CutPrefix(row, d.Marker+padding); ok {
+				row = body
+			} else {
+				block = block[:0]
+				continue
+			}
+		} else if edge != "" {
 			row = strings.TrimSpace(row)
 			if !strings.HasPrefix(row, edge) {
 				block = block[:0]
@@ -372,13 +390,17 @@ func (d Draft) pasteCount(rows []string, text string, before []string) int {
 			row = strings.TrimPrefix(strings.TrimPrefix(row, edge), " ")
 		}
 		block = append(block, row)
-		size := pasteRows(block, text, marker)
+		size := pasteRows(block, text, marker, margin)
 		if size == 0 {
 			continue
 		}
-		// Without a first-row marker, a longer draft can end with
-		// the entire paste. Refuse a new row immediately above it.
-		if marker == "" {
+		if below {
+			if i < size || rows[i-size] != d.Marker {
+				continue
+			}
+		} else if marker == "" {
+			// A longer draft can end with the entire paste.
+			// Refuse a new row immediately above it.
 			above := i - size
 			for above >= 0 {
 				if r := strings.TrimSpace(rows[above]); r != "" && r != edge {
@@ -399,9 +421,8 @@ func (d Draft) pasteCount(rows []string, text string, before []string) int {
 // of the pane, or zero. A continuation margin must be consistent after
 // accounting for the paste's own indentation. Within a row all spaces
 // matter. Only a row break can stand for a space or split a word.
-func pasteRows(rows []string, text, marker string) int {
+func pasteRows(rows []string, text, marker string, margin int) int {
 	allowSpace := marker != "" && strings.TrimRight(marker, " \t\u00a0") == marker
-	margin := -1
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
 		if start, ok := strings.CutSuffix(row, text); ok {

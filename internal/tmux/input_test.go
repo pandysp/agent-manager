@@ -446,6 +446,32 @@ func TestRetryDistinguishesLiteralBarsFromAnEditorGutter(t *testing.T) {
 	}
 }
 
+// The same two spaces that separate the text from the gutter in
+// OpenCode sit on the row below Muse's marker. Further spaces are input.
+func TestRetryUsesTheEmptyComposersMargin(t *testing.T) {
+	for _, tc := range []struct{ marker, padding, next string }{
+		{"  ┃", "  ", "  ┃  "},
+		{"❯", "\n  ", "  "},
+	} {
+		prefix := tc.marker + tc.padding
+		draft := Draft{Line: "first", Marker: tc.marker, Padding: tc.padding}
+		if !draft.matchesPaste("", prefix+"first", "first") {
+			t.Errorf("missed the paste after %q", prefix)
+		}
+		draft.Line = "second"
+		rows := prefix + "first\n" + tc.next + " second"
+		if !draft.matchesPaste("", rows, "first\n second") || draft.matchesPaste("", rows, "first\nsecond") {
+			t.Errorf("lost indentation after %q", tc.next)
+		}
+		draft.Line = "first"
+		for _, added := range []string{" ", "X", "X\n" + tc.next} {
+			if draft.matchesPaste("", prefix+added+"first", "first") {
+				t.Errorf("accepted %q before the paste after %q", added, prefix)
+			}
+		}
+	}
+}
+
 func TestRetryNeedsAFreshPasteLabel(t *testing.T) {
 	for _, label := range []string{"[Pasted text #1 +6 lines]", "[paste #1 +12 lines]", "[Pasted Text: 22 lines]", "[Pasted Content 1309 chars]"} {
 		draft := Draft{Line: label}
