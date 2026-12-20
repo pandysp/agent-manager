@@ -207,9 +207,6 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	var pasted string
 	if drafted != nil && captureErr == nil {
 		pasted, captureErr = d.retrySnapshot(ctx, target)
-		if captureErr != nil || slices.Equal(nonemptyLines(pasted), nonemptyLines(before)) {
-			pasted = ""
-		}
 	}
 	_, err = d.runContextStarted(ctx, func() { result.Phase = SendPhaseSubmitStarted }, "send-keys", "-t", target, "Enter")
 	if err != nil {
@@ -239,7 +236,9 @@ func (d *Driver) retrySnapshot(ctx context.Context, target string) (string, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	pane, err := d.capturePlainContext(ctx, target)
+	// Include the row just above the pane so the retry can distinguish
+	// a fresh scroll from an identical line already in history.
+	pane, err := d.runContext(ctx, "capture-pane", "-p", "-S", "-1", "-t", target)
 	if err != nil {
 		return "", fmt.Errorf("retry snapshot: %w", err)
 	}
@@ -249,6 +248,17 @@ func (d *Driver) retrySnapshot(ctx context.Context, target string) (string, erro
 // Retry only while the pane still shows the paste as it was drawn
 // before the first Enter. Occupancy alone cannot identify the paste.
 func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted string, drafted func() (bool, error)) error {
+	var history string
+	switch strings.Count(pasted, "\n") - strings.Count(before, "\n") {
+	case 1:
+		history, pasted, _ = strings.Cut(pasted, "\n")
+	case 0: // no history yet
+	default:
+		pasted = "" // no reliable frame after a resize
+	}
+	if slices.Equal(nonemptyLines(pasted), nonemptyLines(before)) {
+		pasted = ""
+	}
 	for try := 1; ; try++ {
 		cleared, err := d.composerCleared(ctx, target, drafted)
 		if err != nil || cleared {
@@ -268,12 +278,15 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, before, pasted strin
 			if try != 1 || !lineBreakScrolled(before, pasted, current) {
 				return changed
 			}
-			// Prove that the missing row really scrolled into history.
+			// An identical earlier history row could hide a deleted line.
+			first, _, _ := strings.Cut(pasted, "\n")
+			if first == history {
+				return changed
+			}
 			expanded, err := d.runContext(ctx, "capture-pane", "-p", "-S", "-1", "-t", target)
 			if err != nil {
-				return err
+				return errors.Join(changed, err)
 			}
-			first, _, _ := strings.Cut(pasted, "\n")
 			if expanded != first+"\n"+current {
 				return changed
 			}

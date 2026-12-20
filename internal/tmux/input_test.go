@@ -245,6 +245,49 @@ func TestRetryAfterALineBreakScrollsThePane(t *testing.T) {
 	waitForPane(t, driver, id, "accepted")
 }
 
+// A line already just above the pane does not prove a new scroll.
+// A failed history read must also stop the retry, preserving its cause.
+func TestRetryRequiresANewHistoryRow(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	for _, fault := range []string{"repeated", "unreadable"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\ncd " + ShellQuote(dir) + " || exit 1\nfault=" + fault + "\n" + `
+case "$*" in
+  *paste-buffer*) touch pasted ;;
+  *send-keys*) echo Enter >> keys ;;
+  *capture-pane*)
+    if [ -e keys ]; then
+      case "$*" in *"-S -1"*)
+        if [ "$fault" = unreadable ]; then echo "history unavailable" >&2; exit 1; fi
+        echo repeated ;;
+      esac
+      printf 'first\nsecond\n\n\n'
+    elif [ -e pasted ]; then
+      case "$*" in *"-S -1"*) echo "$fault" ;; esac
+      printf 'repeated\nfirst\nsecond\n\n'
+    else
+      # psmux trims trailing blank rows without an explicit range.
+      printf 'repeated\nprompt\n'
+      case "$*" in *"-S 0"*) printf '\n\n' ;; esac
+    fi ;;
+esac
+`
+			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
+			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
+			_, err := driver.SubmitTextContext(context.Background(), "x1", "first\nsecond", func() (bool, error) { return true, nil })
+			if !errors.Is(err, ErrUnsubmitted) || fault == "unreadable" && !strings.Contains(err.Error(), "history unavailable") {
+				t.Fatalf("unverified scroll: %v", err)
+			}
+			keys, err := os.ReadFile(dir + "/keys")
+			testenv.Must(t, err)
+			if string(keys) != "Enter\n" {
+				t.Fatalf("sent %q", keys)
+			}
+		})
+	}
+}
+
 func TestRetryRejectsAnEditedDraftAfterAScroll(t *testing.T) {
 	before := "earlier\n❯\n\nfooter\n"
 	paste := "earlier\n❯ first\nsecond\nfooter\n"

@@ -76,9 +76,11 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), automaticDeliveryTimeout)
 	defer cancel()
-	if _, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, p.draftCheck(sess)); err != nil {
+	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, p.draftCheck(sess)); err != nil {
 		err = fmt.Errorf("send pending input to %s: %w", sess.Name, err)
-		if errors.Is(err, tmux.ErrUnsubmitted) {
+		// Once Enter went through, a failed read or a deadline is
+		// just as final for this input as an observed draft.
+		if sent.Phase == tmux.SendPhaseSubmitted {
 			_, consumeErr := p.store.ConsumeClaimedPendingInput(sess.ID, input)
 			return false, errors.Join(err, consumeErr)
 		}
