@@ -330,6 +330,8 @@ The message arrives labelled as coming from another of the user's agent sessions
 
 Delivery needs the manager running, since its poller is what types the message in. A message queued while Agent Manager is closed waits until it opens again, and `send_session` says so in its result rather than implying the message landed. A target that could never be reached is refused outright rather than queued: a session that is not running, an archived one, which the poller skips, and a tool declaring no `activity_cutoff`, which leaves nothing to read readiness from.
 
+The running manager checks the draft before retrying Enter. After an upgrade, restart any TUI or `serve` process sharing the profile. An older manager can still press Enter on a replacement draft even if you sent the message with the new CLI.
+
 ### Waiting and the shared task list
 
 `wait_for_session` waits for a session to stop working. It looks past a previous resting state while your message is queued for delivery. If a dialog or a draft holds the message, the wait can return that state immediately. A timeout returns the current state with `reached` false. Check `outcome` to distinguish a timeout from a session that died before reaching the requested state.
