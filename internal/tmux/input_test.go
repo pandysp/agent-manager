@@ -472,6 +472,43 @@ func TestRetryUsesTheEmptyComposersMargin(t *testing.T) {
 	}
 }
 
+func TestRetryAcceptsBlankLinesAfterAStandaloneMarker(t *testing.T) {
+	d := Draft{Line: "second", Marker: "❯", Padding: "\n  "}
+	if !d.matchesPaste("❯", "❯\n\n  second", "\nsecond") {
+		t.Fatal("lost the blank first row when tmux trimmed its margin")
+	}
+	if d.matchesPaste("❯", "❯\n  second", "\nsecond") || d.matchesPaste("❯", "\n  second", "\nsecond") {
+		t.Fatal("accepted a paste missing its blank row or its marker")
+	}
+}
+
+func TestRetryRequiresTheEndOfThePaste(t *testing.T) {
+	const text = "first\nsecond"
+	const paste = "❯ " + text
+	d := Draft{Pane: paste + "\n❯\n────\nstatus", Marker: "❯", Line: "second"}
+	d.Footer = d.EmptyFooter(2)
+	// An older copy in the transcript counts, even as the status changes.
+	frame := paste + "\n" + paste
+	if !d.matchesPaste(d.Pane, frame+"\n────\nnew status\nhelp", text) {
+		t.Fatal("a change below the editor hid the paste")
+	}
+	for _, extra := range []string{"second", "\nsecond", "sec", paste, "────"} {
+		if d.matchesPaste(d.Pane, frame+"\n"+extra+"\n────\nstatus", text) {
+			t.Errorf("accepted a paste extended by %q", extra)
+		}
+	}
+	d.Pane += "\n────" // a status bar with a rule on each side
+	d.Footer = d.EmptyFooter(2)
+	if !d.matchesPaste(d.Pane, frame+"\n────\nother status\n────", text) ||
+		d.matchesPaste(d.Pane, frame+"\n────\n────\nother status\n────", text) {
+		t.Fatal("did not distinguish a repeated border from an extra draft row")
+	}
+	d = Draft{Line: "[Pasted text #1 +6 lines]", Marker: "❯"}
+	if d.matchesPaste("❯", "❯ "+d.Line+"\nsecond", text) {
+		t.Fatal("accepted text below a paste label")
+	}
+}
+
 func TestRetryNeedsAFreshPasteLabel(t *testing.T) {
 	for _, label := range []string{"[Pasted text #1 +6 lines]", "[paste #1 +12 lines]", "[Pasted Text: 22 lines]", "[Pasted Content 1309 chars]"} {
 		draft := Draft{Line: label}

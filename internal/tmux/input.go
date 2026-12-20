@@ -64,6 +64,14 @@ type Draft struct {
 	Line    string
 	Marker  string // The actual prompt prefix. An unmarked editor reports "".
 	Padding string // Space from the marker to the empty caret, if measured.
+	Footer  EditorFooter
+}
+
+// EditorFooter marks the end of the editor. A status bar can have
+// the same horizontal rule both above and below it.
+type EditorFooter struct {
+	first string
+	count int
 }
 
 // SubmitTextContext is SendTextContext for a caller that can read the
@@ -339,7 +347,43 @@ func (d Draft) matchesPaste(before, pasted, text string) bool {
 	}
 	base := strings.Split(echoText(before), "\n")
 	rows := strings.Split(echoText(pasted), "\n")
-	return d.pasteCount(rows, text, base) > d.pasteCount(base, text, base)
+	old, _ := d.pasteCount(base, text, base)
+	n, tail := d.pasteCount(rows, text, base)
+	// Only check below the last match. Earlier copies may belong
+	// to the transcript. An extra copy of the footer is an edit too.
+	return n == old+1 && d.footer(tail) == d.Footer
+}
+
+// EmptyFooter takes the first visible row under the empty editor.
+// Later status rows can change as the draft fills.
+func (d Draft) EmptyFooter(markerRow int) EditorFooter {
+	if markerRow < 0 {
+		return EditorFooter{}
+	}
+	rows := strings.Split(echoText(d.Pane), "\n")
+	if strings.HasPrefix(d.Padding, "\n") {
+		markerRow++
+	}
+	if markerRow >= len(rows) {
+		return EditorFooter{}
+	}
+	return d.footer(rows[markerRow+1:])
+}
+
+func (d Draft) footer(rows []string) EditorFooter {
+	var f EditorFooter
+	for _, row := range rows {
+		if row == "" || (row == d.Marker && strings.TrimSpace(row) == "┃") {
+			continue
+		}
+		if f.first == "" {
+			f.first = row
+		}
+		if row == f.first {
+			f.count++
+		}
+	}
+	return f
 }
 
 var (
@@ -349,7 +393,7 @@ var (
 
 // Use the marker from the composer check. The same row can be "┃ a"
 // in pi and just "a" in an editor that draws a gutter on every line.
-func (d Draft) pasteCount(rows []string, text string, before []string) int {
+func (d Draft) pasteCount(rows []string, text string, before []string) (int, []string) {
 	marker := d.Marker
 	edge, rest, _ := strings.Cut(strings.TrimLeft(marker, " \t"), " ")
 	switch edge {
@@ -365,7 +409,7 @@ func (d Draft) pasteCount(rows []string, text string, before []string) int {
 	} else if padding != "" {
 		margin = 0 // stripped along with the gutter below
 	}
-	var block []string
+	var block, tail []string
 	n := 0
 	for i, row := range rows {
 		if edge == "┃" && padding != "" {
@@ -413,8 +457,9 @@ func (d Draft) pasteCount(rows []string, text string, before []string) int {
 			}
 		}
 		n++
+		tail = rows[i+1:]
 	}
-	return n
+	return n, tail
 }
 
 // pasteRows returns the number of rows the paste occupies at the end
@@ -425,6 +470,10 @@ func pasteRows(rows []string, text, marker string, margin int) int {
 	allowSpace := marker != "" && strings.TrimRight(marker, " \t\u00a0") == marker
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
+		// If the first line is empty tmux can trim the margin too.
+		if text == "" && row == strings.TrimRight(marker, " \t\u00a0") {
+			return len(rows) - i
+		}
 		if start, ok := strings.CutSuffix(row, text); ok {
 			// Some prompt rules include the separator. Others stop
 			// at the marker. Never absorb a second space as decoration.
@@ -483,6 +532,7 @@ func (d Draft) lineBreakScrolled(before, pasted, current, text string) bool {
 	for last > 0 && base[last] == old[last] {
 		last--
 	}
+	d.Footer = EditorFooter{} // the comparison below already excludes the footer
 	return last > 0 && strings.TrimSpace(now[last]) == "" &&
 		slices.Equal(old[1:last+1], now[:last]) && slices.Equal(old[last+1:], now[last+1:]) &&
 		d.matchesPaste(before, strings.Join(old[1:last+1], "\n"), text)
@@ -503,6 +553,7 @@ func (d Draft) lineBreakAdded(before, pasted, current, text string) bool {
 		at--
 	}
 	// A line shared by the message and the old footer is ambiguous.
+	d.Footer = EditorFooter{} // check only the rows before the common suffix
 	return at > 0 && now[at] == "" && slices.Equal(old[:at], now[:at]) && slices.Equal(old[at:], now[at+1:]) &&
 		d.matchesPaste(before, strings.Join(old[:at], "\n"), text)
 }

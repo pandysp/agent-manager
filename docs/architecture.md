@@ -222,9 +222,13 @@ draft line from the message and the complete paste. Only row breaks
 allow wrapping. Spaces inside each row and literal box characters matter.
 The driver ignores line-end padding. The observed prompt marker
 determines which borders are part of the editor. In a promptless
-editor a leading bar is text. A newly drawn paste label can stand
+editor a leading bar is text. The empty caret can show the margin after
+a gutter or below a standalone prompt marker. The first visible row
+below the empty editor must still follow the paste and appear as often
+as before. Later status rows may change. A new paste label can stand
 in for the message. An unknown label, a clipped paste or an unrelated
-redraw can prevent a retry. Uniform indentation can resemble a margin.
+redraw can prevent a retry. So can text that looks like a prompt on a
+continuation row. Uniform indentation can resemble a margin.
 Moving the caret back can hide a change on another row. Identical
 renderings cannot be told apart.
 

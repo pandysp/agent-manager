@@ -319,10 +319,13 @@ func (p *Runner) composerDraft(sess store.Session) (tmux.Draft, error) {
 		}
 		return tmux.Draft{}, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
 	}
-	line, marker := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
+	line, marker, row := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
 	d := tmux.Draft{Pane: ansi.Strip(pane), Line: line, Marker: marker}
-	if line == "" && marker != "" && !p.engine.ParksItsCaret(sess.Tool) {
-		d.Padding = composerPadding(d.Pane, marker, caretX, caretY)
+	if line == "" {
+		if marker != "" && !p.engine.ParksItsCaret(sess.Tool) {
+			d.Padding = composerPadding(d.Pane, marker, caretX, caretY)
+		}
+		d.Footer = d.EmptyFooter(row)
 	}
 	return d, nil
 }
@@ -355,6 +358,7 @@ func composerPadding(pane, marker string, x, y int) string {
 func (p *Runner) draftCheck(sess store.Session, empty tmux.Draft) func() (tmux.Draft, error) {
 	return func() (tmux.Draft, error) {
 		d, err := p.composerDraft(sess)
+		d.Footer = empty.Footer
 		if d.Marker == empty.Marker {
 			d.Padding = empty.Padding
 		}

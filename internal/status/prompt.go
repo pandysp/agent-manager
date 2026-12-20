@@ -27,22 +27,22 @@ func HasTextBeforeCaret(engine *Engine, tool, row string, caretX int) bool {
 // two calls allow, sits on rows the capture left blank. styled is the pane
 // as captured, escapes included.
 func ComposerHoldsDraft(engine *Engine, tool, styled string, caretY int) bool {
-	line, _ := ComposerDraftLine(engine, tool, styled, caretY)
+	line, _, _ := ComposerDraftLine(engine, tool, styled, caretY)
 	return line != ""
 }
 
 // ComposerDraftLine returns one line of draft text and the marker that
-// identifies the composer. The marker can be empty, as in pi, or include
+// identifies the composer, with its row index. The marker can be empty or include
 // a border. A wrapped draft can have other lines outside the capture.
-func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, marker string) {
+func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, marker string, markerRow int) {
 	tr, ok := engine.tools[tool]
 	if !ok {
-		return "", ""
+		return "", "", -1
 	}
 	pane := composerPane{engine: engine, tool: tool, styled: styled, rows: strings.Split(engine.Plain(tool, styled), "\n")}
 	rows := pane.rows
 	if caretY < 0 {
-		return "", ""
+		return "", "", -1
 	}
 	for caretY >= len(rows) {
 		rows = append(rows, "")
@@ -54,17 +54,24 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, m
 	var draft string
 	for y := caretY; y >= 0; y-- {
 		row := rows[y]
-		if prefix, ok := engine.InputPrefix(tool, row); ok {
+		prefix, ok := engine.InputPrefix(tool, row)
+		// When a draft starts with a blank line, tmux can trim the
+		// separator after the marker. Only restore it above actual text.
+		if !ok && draft != "" && strings.TrimSpace(row) != "" {
+			prefix, ok = engine.InputPrefix(tool, row+" ")
+			ok = ok && prefix == row+" "
+		}
+		if ok {
 			if parked && !footer {
-				return "", ""
+				return "", "", -1
 			}
 			if draft == "" {
 				draft = pane.draftLine(y)
 			}
 			if draft == "" && y == caretY {
-				return pane.continuedDraft(y), prefix
+				return pane.continuedDraft(y), prefix, y
 			}
-			return draft, prefix
+			return draft, prefix, y
 		}
 		if strings.TrimSpace(row) == "" {
 			continue
@@ -74,13 +81,13 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, m
 			continue
 		}
 		if engine.MatchesActivityCutoff(tool, row) || (tr.chromeLine != nil && tr.chromeLine.MatchString(strings.TrimRight(row, " \t"))) {
-			return "", ""
+			return "", "", -1
 		}
 		if draft == "" {
 			draft = pane.draftLine(y)
 		}
 	}
-	return "", ""
+	return "", "", -1
 }
 
 // composerPane is one captured pane, read for its composer.
