@@ -260,7 +260,7 @@ func (s *Sessions) MessageStatus(sessionID string, messageID int64) (MessageStat
 	// before that state, so it is read before the drop.
 	case !msg.UnsubmittedAt.IsZero():
 		state.State = "unsubmitted"
-		state.Reason = "Agent Manager pasted the message but could not confirm submission. The session may have come to rest without reporting a turn. If the draft changed, the message may already have been sent. Before sending it again, check the recipient's screen to see whether it is still there unsent. Agent Manager never retries it"
+		state.Reason = "Agent Manager could not confirm submission. The message may already have been sent. A hook can also reject it without reporting a turn. Before resending, check the recipient's screen to see whether it is still there unsent. Agent Manager never retries it"
 	case !msg.DroppedAt.IsZero():
 		state.State = "dropped"
 		state.Reason = "Agent Manager could not type it into the pane, and never retries a message; send it again"
@@ -338,7 +338,7 @@ type MessageState struct {
 	MessageID   int64  `json:"message_id"`
 	SessionID   string `json:"session_id" jsonschema:"session the message was addressed to"`
 	Body        string `json:"body"`
-	State       string `json:"state" jsonschema:"queued (waiting for the agent to be at rest), held (nothing will type it in as things stand: the recipient is sitting on a dialog, has text in its prompt, is archived or not running, and reason says which), submitted (typed into its prompt and sent, with no turn on it reported yet, since a hook there can still turn it away), delivered (typed into its prompt), unsubmitted (pasted but submission could not be confirmed, and never retried), dropped (it never reached the prompt and is not retried), or answered (it has since messaged back)"`
+	State       string `json:"state" jsonschema:"queued (waiting for the agent to be at rest), held (nothing will type it in as things stand: the recipient is sitting on a dialog, has text in its prompt, is archived or not running, and reason says which), submitted (typed into its prompt and sent, with no turn on it reported yet, since a hook there can still turn it away), delivered (typed into its prompt), unsubmitted (submission could not be confirmed, check the recipient before resending), dropped (it never reached the prompt and is not retried), or answered (it has since messaged back)"`
 	DeliveredAt string `json:"delivered_at,omitempty" jsonschema:"RFC3339 time the message reached the prompt"`
 	Reason      string `json:"reason,omitempty" jsonschema:"why the message is in that state, and what to do about it"`
 }

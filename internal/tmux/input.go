@@ -207,7 +207,7 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	var pasted []string
 	if drafted != nil && captureErr == nil {
 		var drawn string
-		drawn, captureErr = d.capturePlainContext(ctx, target)
+		drawn, captureErr = d.retrySnapshot(ctx, target)
 		if lines := nonemptyLines(drawn); captureErr == nil && !slices.Equal(lines, nonemptyLines(before)) {
 			pasted = lines
 		}
@@ -225,6 +225,26 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 		return result, errors.Join(err, captureErr)
 	}
 	return result, nil
+}
+
+// retrySnapshot is only for a second Enter. Bound the read and leave
+// the first Enter its whole confirmation window. With less time left,
+// the caller could not reach a retry anyway.
+func (d *Driver) retrySnapshot(ctx context.Context, target string) (string, error) {
+	budget := 250 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-submitWait)
+		if budget <= 0 {
+			return "", nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	pane, err := d.capturePlainContext(ctx, target)
+	if err != nil {
+		return "", fmt.Errorf("retry snapshot: %w", err)
+	}
+	return pane, nil
 }
 
 // Retry only while the pane still shows the paste as it was drawn

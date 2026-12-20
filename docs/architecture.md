@@ -206,8 +206,10 @@ delivery (`internal/execution/polldelivery.go`) claims a row with a
 compare-and-set before the paste and records it delivered, unsubmitted or
 dropped after. Before retrying Enter, the driver checks that the pane still
 shows the same nonempty lines as just before the first Enter. A tool can
-take Enter as a line break. A changed draft blocks the retry and leaves
-the message unsubmitted. It is never pasted again. Text still in the
+take Enter as a line break. The extra capture is time-limited and skipped
+if the first Enter needs the remaining time. A changed draft blocks the
+retry. A paste that times out in flight or a submission that cannot be
+confirmed reads as unsubmitted. It is never pasted again. Text still in the
 composer holds the queue. The gate reads the composer from one capture
 that carries the caret (`tmux.CaretFrame`). `status.ComposerHoldsDraft` counts text
 on the composer row wherever the caret sits, for every tool. The hint a

@@ -232,21 +232,27 @@ func TestRetryIgnoresBlankRowsButKeepsDraftSpacing(t *testing.T) {
 // capture must not strand a paste that a single Enter would submit.
 func TestSubmitTextStillPressesEnterWithoutARetrySnapshot(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
-	dir := t.TempDir()
-	stub := dir + "/tmux"
-	calls := dir + "/calls"
-	// The first capture reads the baseline, the second the paste echo.
-	script := "#!/bin/sh\necho \"$@\" >> " + ShellQuote(calls) + "\n" +
-		"case \"$*\" in *capture-pane*) [ \"$(grep -c capture-pane " + ShellQuote(calls) + ")\" = 3 ] && exit 1;; esac\nexit 0\n"
-	testenv.Must(t, os.WriteFile(stub, []byte(script), 0o700))
-	driver := &Driver{bin: stub, socket: testSocket}
-	reads := 0
-	result, err := driver.SubmitTextContext(context.Background(), "x1", "message", func() (bool, error) {
-		reads++
-		return reads == 1, nil
-	})
-	if err != nil || result.Phase != SendPhaseSubmitted {
-		t.Fatalf("submit with a failed retry snapshot = %+v, %v", result, err)
+	for _, fault := range []string{"exit 1", "exec sleep 10"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := dir + "/tmux"
+			calls := dir + "/calls"
+			// Fail or stall only the retry snapshot, after the baseline and echo.
+			script := "#!/bin/sh\necho \"$@\" >> " + ShellQuote(calls) + "\n" +
+				"case \"$*\" in *capture-pane*) [ \"$(grep -c capture-pane " + ShellQuote(calls) + ")\" = 3 ] && " + fault + ";; esac\nexit 0\n"
+			testenv.Must(t, os.WriteFile(stub, []byte(script), 0o700))
+			driver := &Driver{bin: stub, socket: testSocket}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			reads := 0
+			result, err := driver.SubmitTextContext(ctx, "x1", "message", func() (bool, error) {
+				reads++
+				return reads == 1, nil
+			})
+			if err != nil || result.Phase != SendPhaseSubmitted {
+				t.Fatalf("submit with a failed retry snapshot = %+v, %v", result, err)
+			}
+		})
 	}
 }
 

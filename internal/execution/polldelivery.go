@@ -76,8 +76,7 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), automaticDeliveryTimeout)
 	defer cancel()
-	paste := p.watchPaste(sess)
-	if _, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, paste.drafted); err != nil {
+	if _, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, p.draftCheck(sess)); err != nil {
 		err = fmt.Errorf("send pending input to %s: %w", sess.Name, err)
 		if errors.Is(err, tmux.ErrUnsubmitted) {
 			_, consumeErr := p.store.ConsumeClaimedPendingInput(sess.ID, input)
@@ -202,10 +201,13 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	ctx, cancel := context.WithTimeout(context.Background(), automaticDeliveryTimeout)
 	defer cancel()
 	envelope := inboxEnvelope(msg, p.mcpStyles[sess.Tool], p.senderIsShell(msg.SenderID))
-	paste := p.watchPaste(sess)
 	sentAt := time.Now()
-	if _, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, paste.drafted); err != nil {
-		if paste.held {
+	sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, p.draftCheck(sess))
+	if err != nil {
+		// A capture can fail after Enter, before any draft was observed.
+		// Even the paste command can time out after the pane took the text.
+		pasteTimedOut := sent.PasteMayHaveStarted() && errors.Is(err, context.DeadlineExceeded)
+		if sent.Phase >= tmux.SendPhasePasted || pasteTimedOut {
 			return false, errors.Join(
 				fmt.Errorf("the message to %s from %s may still be unsent in its prompt: %w", sess.Name, msg.SenderName, err),
 				p.store.MarkUnsubmitted(msg.ID, time.Now()))
@@ -312,27 +314,9 @@ func (p *Runner) promptCarriesTypedText(sess store.Session) (bool, error) {
 	return status.ComposerHoldsDraft(p.engine, sess.Tool, pane, caretY), nil
 }
 
-// pasteWatch follows one paste through a session's composer, for a send
-// that has to see it land and then leave.
-type pasteWatch struct {
-	runner *Runner
-	sess   store.Session
-	// held records whether the last read found text in the composer.
-	held bool
-}
-
-func (p *Runner) watchPaste(sess store.Session) *pasteWatch {
-	return &pasteWatch{runner: p, sess: sess}
-}
-
-// drafted reads the composer afresh on every call.
-func (w *pasteWatch) drafted() (bool, error) {
-	held, err := w.runner.promptCarriesTypedText(w.sess)
-	if err != nil {
-		return false, err
-	}
-	w.held = held
-	return held, nil
+// draftCheck reads the composer afresh for the paste echo and submit checks.
+func (p *Runner) draftCheck(sess store.Session) func() (bool, error) {
+	return func() (bool, error) { return p.promptCarriesTypedText(sess) }
 }
 
 // inboxEnvelope wraps the body so the receiving agent knows the text came
