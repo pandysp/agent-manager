@@ -271,7 +271,7 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 			pasted = "" // no reliable frame after a resize
 		}
 	}
-	if slices.Equal(nonemptyLines(pasted), nonemptyLines(before)) {
+	if echoText(pasted) == echoText(before) {
 		pasted = ""
 	}
 	for try := 1; ; try++ {
@@ -288,15 +288,13 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 		if err != nil {
 			return err
 		}
-		var unchanged bool
-		if echoOnly {
-			unchanged = echoText(current) == pasted
-		} else {
-			unchanged = slices.Equal(nonemptyLines(current), nonemptyLines(pasted))
+		unchanged := echoText(current) == echoText(pasted)
+		if !unchanged && !echoOnly && try == 1 {
+			unchanged = lineBreakAdded(before, pasted, current, text, line)
 		}
 		if !unchanged {
 			changed := fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
-			if echoOnly || try != 1 || !lineBreakScrolled(before, pasted, current) {
+			if echoOnly || try != 1 || !lineBreakScrolled(before, pasted, current, text, line) {
 				return changed
 			}
 			// An identical earlier history row could hide a deleted line.
@@ -323,8 +321,14 @@ func (d *Driver) confirmSubmit(ctx context.Context, target, text, before, pasted
 // to have appeared. Ignore wrapping and box edges only for this check.
 // The fresh pane comparison still checks each line as drawn.
 func partialPaste(before, pasted, text, line string) bool {
+	if strings.Count(pasted, text) > strings.Count(before, text) {
+		return false
+	}
 	// Box Drawing and Block Elements form the sides of some composers.
-	edge := func(r rune) bool { return unicode.IsSpace(r) || (r >= 0x2500 && r <= 0x259f) }
+	// Keep any of those characters the sender actually used.
+	edge := func(r rune) bool {
+		return unicode.IsSpace(r) || (r >= 0x2500 && r <= 0x259f && !strings.ContainsRune(text, r))
+	}
 	visible := func(pane string) string {
 		var b strings.Builder
 		for row := range strings.SplitSeq(pane, "\n") {
@@ -354,7 +358,7 @@ func echoText(pane string) string {
 // Only allow a row seen before the paste, and the new blank directly
 // under the last row the paste changed. A matching tail alone could be
 // a draft with its first line deleted.
-func lineBreakScrolled(before, pasted, current string) bool {
+func lineBreakScrolled(before, pasted, current, text, line string) bool {
 	base := strings.Split(before, "\n")
 	old := strings.Split(pasted, "\n")
 	now := strings.Split(current, "\n")
@@ -366,19 +370,27 @@ func lineBreakScrolled(before, pasted, current string) bool {
 		last--
 	}
 	return last > 0 && strings.TrimSpace(now[last]) == "" &&
-		slices.Equal(old[1:last+1], now[:last]) && slices.Equal(old[last+1:], now[last+1:])
+		slices.Equal(old[1:last+1], now[:last]) && slices.Equal(old[last+1:], now[last+1:]) &&
+		!partialPaste(before, strings.Join(old[1:last+1], "\n"), text, line)
 }
 
-// Gemini and Hermes can take Enter as a line break under the paste.
-// Ignore empty rows, but never changes to the text on a row.
-func nonemptyLines(pane string) []string {
-	var lines []string
-	for line := range strings.SplitSeq(pane, "\n") {
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
+// With room below the composer, Enter can move its footer down a row.
+// The paste may already have moved that footer, so find it from the end.
+// A blank between two lines of the paste is an edit.
+func lineBreakAdded(before, pasted, current, text, line string) bool {
+	base := strings.Split(echoText(before), "\n")
+	old := strings.Split(echoText(pasted), "\n")
+	now := strings.Split(echoText(current), "\n")
+	if len(now) != len(old)+1 {
+		return false
 	}
-	return lines
+	at := len(old)
+	for i := len(base); i > 0 && at > 0 && base[i-1] == old[at-1]; i-- {
+		at--
+	}
+	// A line shared by the message and the old footer is ambiguous.
+	return at > 0 && now[at] == "" && slices.Equal(old[:at], now[:at]) && slices.Equal(old[at:], now[at+1:]) &&
+		!partialPaste(before, strings.Join(old[:at], "\n"), text, line)
 }
 
 // remainingDraft waits for the composer to empty and returns a line

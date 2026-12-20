@@ -314,17 +314,20 @@ esac
 func TestRetryRejectsAnEditedDraftAfterAScroll(t *testing.T) {
 	before := "earlier\n❯\n\nfooter\n"
 	paste := "earlier\n❯ first\nsecond\nfooter\n"
-	if !lineBreakScrolled(before, paste, "❯ first\nsecond\n\nfooter\n") {
+	if !lineBreakScrolled(before, paste, "❯ first\nsecond\n\nfooter\n", "first\nsecond", "second") {
 		t.Fatal("missed a blank row under the paste")
 	}
-	if lineBreakScrolled(before, paste, "❯ first\n\nsecond\nfooter\n") {
+	if lineBreakScrolled(before, paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond", "second") {
 		t.Fatal("a separator between the echo and a new draft read as a line break under the paste")
 	}
-	if lineBreakScrolled(before, paste, "❯ first\nchanged\n\nfooter\n") {
+	if lineBreakScrolled(before, paste, "❯ first\nchanged\n\nfooter\n", "first\nsecond", "second") {
 		t.Fatal("a changed line read as the paste")
 	}
-	if lineBreakScrolled("❯\n\nfooter\n", "❯ first\nsecond\nfooter\n", "second\n\nfooter\n") {
+	if lineBreakScrolled("❯\n\nfooter\n", "❯ first\nsecond\nfooter\n", "second\n\nfooter\n", "first\nsecond", "second") {
 		t.Fatal("dropping the first line of the draft read as scrolling the transcript")
+	}
+	if lineBreakScrolled("earlier\n❯\nsecond\nfooter\n", paste, "❯ first\n\nsecond\nfooter\n", "first\nsecond", "second") {
+		t.Fatal("the last line of the paste was mistaken for a footer")
 	}
 }
 
@@ -335,10 +338,32 @@ func TestRetryEchoIgnoresOnlyTerminalPadding(t *testing.T) {
 	}
 }
 
-func TestRetryIgnoresBlankRowsButKeepsDraftSpacing(t *testing.T) {
-	got := nonemptyLines("❯ one  two\r\n  \r\n\r\n─────\r\n")
-	if !slices.Equal(got, []string{"❯ one  two\r", "─────\r"}) {
-		t.Fatalf("nonempty lines = %q", got)
+func TestRetryKeepsInteriorBlankRows(t *testing.T) {
+	before := "❯\nfooter\n\n\n\n"
+	pasted := "❯ first\nsecond\nfooter\n\n\n"
+	if !lineBreakAdded(before, pasted, "❯ first\nsecond\n\nfooter\n\n", "first\nsecond", "second") {
+		t.Fatal("missed a blank under the paste")
+	}
+	if lineBreakAdded(before, pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond", "second") {
+		t.Fatal("an interior blank read as a line break under the paste")
+	}
+	if lineBreakAdded(before, pasted, "❯ first\nsecond\n\n\nfooter\n", "first\nsecond", "second") {
+		t.Fatal("accepted more than one new blank")
+	}
+	if lineBreakAdded("❯\nsecond\nfooter\n\n\n", pasted, "❯ first\n\nsecond\nfooter\n\n", "first\nsecond", "second") {
+		t.Fatal("the last line of the paste was mistaken for a footer")
+	}
+}
+
+func TestRetryKeepsLiteralBoxCharacters(t *testing.T) {
+	if partialPaste("❯", "❯ print ─", "print ─", "print ─") {
+		t.Fatal("mistook the last character of the paste for a border")
+	}
+	if partialPaste("┃", "┃ first\n┃ print ─", "first\nprint ─", "print ─") {
+		t.Fatal("lost the literal character in a bordered composer")
+	}
+	if !partialPaste("❯", "❯ print", "print ─", "print") {
+		t.Fatal("accepted a paste missing its last character")
 	}
 }
 
@@ -373,17 +398,18 @@ func TestSubmitTextStillPressesEnterWithoutARetrySnapshot(t *testing.T) {
 	}
 }
 
-// A shorter draft can match a half-drawn paste even when the extra
-// capture succeeds. Neither that capture nor the first echo is enough.
+// A shorter draft can match a half-drawn paste. An edit can also leave
+// both ends of a fully drawn paste intact.
 func TestRetryNeedsMoreThanTheMessageOpening(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
 	for _, tc := range []struct {
-		name, text string
-		slow       bool
+		name, text, drawn, after string
+		slow                     bool
 	}{
-		{"first line", "first\nsecond", true},
-		{"partial first line", "first command and more", true},
-		{"early snapshot", "first command and more", false},
+		{"first line", "first\nsecond", "first\n\n\n", "first\n\n\n", true},
+		{"partial first line", "first command and more", "first\n\n\n", "first\n\n\n", true},
+		{"early snapshot", "first command and more", "first\n\n\n", "first\n\n\n", false},
+		{"interior blank", "first\nsecond", "first\nsecond\n\n", "first\n\nsecond\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -397,16 +423,18 @@ case "$*" in
   *send-keys*) echo Enter >> keys ;;
   *capture-pane*)
     ` + fault + `
-    if [ -e pasted ]; then echo first; else echo prompt; fi ;;
+    if [ -e keys ]; then printf "%s" ` + ShellQuote(tc.after) + `
+    elif [ -e pasted ]; then printf "%s" ` + ShellQuote(tc.drawn) + `
+    else printf 'prompt\n\n\n'; fi ;;
 esac
 `
 			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
 			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
 			_, err := driver.SubmitTextContext(t.Context(), "x1", tc.text, func() (Draft, error) {
-				return Draft{Pane: "first\n", Line: "first"}, nil
+				return Draft{Pane: tc.after, Line: "first"}, nil
 			})
 			if !errors.Is(err, ErrUnsubmitted) || tc.slow && !strings.Contains(err.Error(), "retry snapshot") {
-				t.Fatalf("partial echo: %v", err)
+				t.Fatalf("unexpected submit result: %v", err)
 			}
 			keys, err := os.ReadFile(dir + "/keys")
 			testenv.Must(t, err)

@@ -204,13 +204,16 @@ most five seconds (`effectStopWait`) for begun effects and reports the same way.
 **Automatic delivery is at most once.** The poller's inbox and pending-input
 delivery (`internal/execution/polldelivery.go`) claims a row with a
 compare-and-set before the paste and records it delivered, unsubmitted or
-dropped after. Before retrying Enter, the driver checks that the pane still
-shows the same nonempty lines as just before the first Enter. A tool can
-take Enter as a line break. The extra capture is time-limited and skipped
-if the first Enter needs the remaining time. If that capture times out,
-the earlier pane that showed the composer fill must still match, including
-row breaks apart from terminal padding. Either capture can show a paste
-still being drawn. If the draft line the composer reports is part of
+dropped after. Before retrying Enter, the driver compares the pane with
+the one just before the first Enter. It ignores terminal padding but
+keeps interior blank lines. Some tools take Enter as a line break under
+the paste. On the first retry the driver allows one new blank there if
+the footer moved down or a transcript row moved into scrollback.
+
+The extra capture has a deadline and is skipped if the first Enter needs
+the remaining time. If it times out, the earlier pane that showed the
+composer fill must still match, with no exception for a new line break.
+Either capture can show a paste still being drawn. If a draft line is part of
 the message, the full message must have appeared before Enter, allowing
 for wrapping and box borders. A collapsed label can still match. Two
 drafts drawn identically cannot be told apart. A paste that times out in
