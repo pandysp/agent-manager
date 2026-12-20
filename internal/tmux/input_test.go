@@ -221,6 +221,60 @@ func TestSubmitTextLeavesAGapBetweenThePasteAndTheEnter(t *testing.T) {
 	}
 }
 
+func TestRetryIgnoresBlankRowsButKeepsDraftSpacing(t *testing.T) {
+	got := nonemptyLines("❯ one  two\r\n  \r\n\r\n─────\r\n")
+	if !slices.Equal(got, []string{"❯ one  two\r", "─────\r"}) {
+		t.Fatalf("nonempty lines = %q", got)
+	}
+}
+
+// The extra read only decides whether a retry is safe. Losing that
+// capture must not strand a paste that a single Enter would submit.
+func TestSubmitTextStillPressesEnterWithoutARetrySnapshot(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	dir := t.TempDir()
+	stub := dir + "/tmux"
+	calls := dir + "/calls"
+	// The first capture reads the baseline, the second the paste echo.
+	script := "#!/bin/sh\necho \"$@\" >> " + ShellQuote(calls) + "\n" +
+		"case \"$*\" in *capture-pane*) [ \"$(grep -c capture-pane " + ShellQuote(calls) + ")\" = 3 ] && exit 1;; esac\nexit 0\n"
+	testenv.Must(t, os.WriteFile(stub, []byte(script), 0o700))
+	driver := &Driver{bin: stub, socket: testSocket}
+	reads := 0
+	result, err := driver.SubmitTextContext(context.Background(), "x1", "message", func() (bool, error) {
+		reads++
+		return reads == 1, nil
+	})
+	if err != nil || result.Phase != SendPhaseSubmitted {
+		t.Fatalf("submit with a failed retry snapshot = %+v, %v", result, err)
+	}
+}
+
+// If the pane never drew the paste there is no evidence for a retry,
+// even when the composer starts reporting text.
+func TestSubmitTextNeedsAVisiblePasteToRetry(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	dir := t.TempDir()
+	stub := dir + "/tmux"
+	log := dir + "/calls"
+	script := "#!/bin/sh\necho \"$@\" >> " + ShellQuote(log) + "\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	driver := &Driver{bin: stub, socket: testSocket}
+	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (bool, error) {
+		return true, nil
+	})
+	if !errors.Is(err, ErrUnsubmitted) {
+		t.Fatalf("SubmitTextContext = %v, want an unconfirmed submit", err)
+	}
+	calls, err := os.ReadFile(log)
+	testenv.Must(t, err)
+	if got := strings.Count(string(calls), "send-keys -t "+PaneTarget("x1")+" Enter"); got != 1 {
+		t.Fatalf("sent Enter %d times, want one", got)
+	}
+}
+
 // psmux can report the caret on a row the tool is painting for one frame.
 func TestSubmitTextTakesNoSingleEmptyReadForASubmit(t *testing.T) {
 	testenv.SkipPOSIXShell(t)

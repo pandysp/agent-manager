@@ -204,14 +204,16 @@ most five seconds (`effectStopWait`) for begun effects and reports the same way.
 **Automatic delivery is at most once.** The poller's inbox and pending-input
 delivery (`internal/execution/polldelivery.go`) claims a row with a
 compare-and-set before the paste and records it delivered, unsubmitted or
-dropped after. A paste last seen unsent in the composer is unsubmitted, is
-not pasted again, and holds the session's queue like any text in the
-composer. The gate reads the composer from one capture that carries the
-caret (`tmux.CaretFrame`), and `status.ComposerHoldsDraft` counts any text
+dropped after. Before retrying Enter, the driver checks that the pane still
+shows the same nonempty lines as just before the first Enter. A tool can
+take Enter as a line break. A changed draft blocks the retry and leaves
+the message unsubmitted. It is never pasted again. Text still in the
+composer holds the queue. The gate reads the composer from one capture
+that carries the caret (`tmux.CaretFrame`). `status.ComposerHoldsDraft` counts text
 on the composer row wherever the caret sits, for every tool. The hint a
 tool draws into its empty composer is not text: it is told by a faint,
 italic or bright-black pen, or by the wording `input_placeholder` matches.
-Nothing is remembered between reads, so the hold outlives the manager, and
+The hold is based on the visible draft, so it outlives the manager, and
 `message_status` reports a message behind it as `held`.
 A message to a session whose hooks report its prompts is recorded
 submitted once they report the submit, since a submit hook can still turn

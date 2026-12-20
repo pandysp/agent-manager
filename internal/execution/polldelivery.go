@@ -207,7 +207,7 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	if _, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, paste.drafted); err != nil {
 		if paste.held {
 			return false, errors.Join(
-				fmt.Errorf("left a message to %s from %s unsent in its prompt: %w", sess.Name, msg.SenderName, err),
+				fmt.Errorf("the message to %s from %s may still be unsent in its prompt: %w", sess.Name, msg.SenderName, err),
 				p.store.MarkUnsubmitted(msg.ID, time.Now()))
 		}
 		return false, errors.Join(
@@ -317,7 +317,7 @@ func (p *Runner) promptCarriesTypedText(sess store.Session) (bool, error) {
 type pasteWatch struct {
 	runner *Runner
 	sess   store.Session
-	// held is whether the last read still found the paste.
+	// held records whether the last read found text in the composer.
 	held bool
 }
 

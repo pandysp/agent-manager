@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,9 +52,9 @@ func (d *Driver) SendTextContext(ctx context.Context, id, text string) (SendResu
 	return d.SubmitTextContext(ctx, id, text, nil)
 }
 
-// ErrUnsubmitted reports a paste still sitting in the composer after every
-// Enter SubmitTextContext pressed for it.
-var ErrUnsubmitted = errors.New("the pasted text is still in the composer after Enter")
+// ErrUnsubmitted means the paste reached the pane but its submission
+// could not be confirmed. The composer may already hold another draft.
+var ErrUnsubmitted = errors.New("could not confirm submission of the pasted text")
 
 // SubmitTextContext is SendTextContext for a caller that can read the
 // session's composer: drafted reports whether it holds text, and must report
@@ -183,7 +184,7 @@ const (
 // stranding the message in the composer.
 func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, drafted func() (bool, error)) (SendResult, error) {
 	target := PaneTarget(id)
-	before, baseline := d.capturePlainContext(ctx, target)
+	before, captureErr := d.capturePlainContext(ctx, target)
 	if err := ctx.Err(); err != nil {
 		return SendResult{}, err
 	}
@@ -191,7 +192,7 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	if err != nil {
 		return result, err
 	}
-	if baseline != nil {
+	if captureErr != nil {
 		// Without a baseline, text already on screen reads as the new paste,
 		// so the pane gets the whole window to draw it rather than a match.
 		err = pause(ctx, echoWait)
@@ -201,6 +202,16 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	if err != nil {
 		return result, err
 	}
+	// After Enter, a nonempty composer can already hold the user's next
+	// draft. Keep what the pane actually drew, including collapsed pastes.
+	var pasted []string
+	if drafted != nil && captureErr == nil {
+		var drawn string
+		drawn, captureErr = d.capturePlainContext(ctx, target)
+		if lines := nonemptyLines(drawn); captureErr == nil && !slices.Equal(lines, nonemptyLines(before)) {
+			pasted = lines
+		}
+	}
 	_, err = d.runContextStarted(ctx, func() { result.Phase = SendPhaseSubmitStarted }, "send-keys", "-t", target, "Enter")
 	if err != nil {
 		return result, err
@@ -209,24 +220,49 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	if drafted == nil {
 		return result, nil
 	}
-	return result, d.confirmSubmit(ctx, target, drafted)
+	// Only retries need the extra capture. A single Enter can still succeed.
+	if err := d.confirmSubmit(ctx, target, pasted, drafted); err != nil {
+		return result, errors.Join(err, captureErr)
+	}
+	return result, nil
 }
 
-// confirmSubmit presses Enter again while the composer still holds the
-// paste, a bounded number of times, and reports a paste no Enter submitted.
-func (d *Driver) confirmSubmit(ctx context.Context, target string, drafted func() (bool, error)) error {
+// Retry only while the pane still shows the paste as it was drawn
+// before the first Enter. Occupancy alone cannot identify the paste.
+func (d *Driver) confirmSubmit(ctx context.Context, target string, pasted []string, drafted func() (bool, error)) error {
 	for try := 1; ; try++ {
 		cleared, err := d.composerCleared(ctx, target, drafted)
 		if err != nil || cleared {
 			return err
 		}
-		if try == submitTries {
+		if try == submitTries || len(pasted) == 0 {
 			return ErrUnsubmitted
+		}
+		// Read again after the last composer check, which can itself
+		// have seen a newer draft than the frame used to time the wait.
+		current, err := d.capturePlainContext(ctx, target)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(nonemptyLines(current), pasted) {
+			return fmt.Errorf("%w: the pane changed after Enter", ErrUnsubmitted)
 		}
 		if _, err := d.runContext(ctx, "send-keys", "-t", target, "Enter"); err != nil {
 			return err
 		}
 	}
+}
+
+// Gemini and Hermes can take Enter as a line break under the paste.
+// Ignore empty rows, but never changes to the text on a row.
+func nonemptyLines(pane string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(pane, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // composerCleared waits for the composer to empty. Every redraw restarts
