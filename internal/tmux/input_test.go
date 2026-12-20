@@ -49,7 +49,7 @@ func TestSubmitTextReturnsAComposerItCouldNotRead(t *testing.T) {
 	t.Cleanup(func() { driver.Kill(id) })
 
 	unreadable := errors.New("composer unreadable")
-	_, err := driver.SubmitTextContext(context.Background(), id, "hello world", func() (string, error) { return "", unreadable })
+	_, err := driver.SubmitTextContext(context.Background(), id, "hello world", func() (Draft, error) { return Draft{}, unreadable })
 	if !errors.Is(err, unreadable) {
 		t.Fatalf("SubmitTextContext = %v, want the failed composer read", err)
 	}
@@ -67,7 +67,7 @@ func TestSubmitTextReturnsAPaneItCouldNotCapture(t *testing.T) {
 	t.Cleanup(func() { driver.Kill(id) })
 
 	calls, afterKill := 0, 0
-	_, err := driver.SubmitTextContext(context.Background(), id, "hello world", func() (string, error) {
+	_, err := driver.SubmitTextContext(context.Background(), id, "hello world", func() (Draft, error) {
 		calls++
 		switch {
 		case calls == 2:
@@ -79,7 +79,7 @@ func TestSubmitTextReturnsAPaneItCouldNotCapture(t *testing.T) {
 		case calls > 2:
 			afterKill++
 		}
-		return "draft", nil
+		return Draft{Pane: "draft", Line: "draft"}, nil
 	})
 	if err == nil || errors.Is(err, ErrUnsubmitted) {
 		t.Fatalf("SubmitTextContext = %v, want the failed capture", err)
@@ -206,12 +206,12 @@ func TestSubmitTextLeavesAGapBetweenThePasteAndTheEnter(t *testing.T) {
 	driver := &Driver{bin: stub, socket: testSocket}
 
 	var reads []time.Time
-	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (string, error) {
+	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (Draft, error) {
 		reads = append(reads, time.Now())
 		if len(reads) == 1 {
-			return "draft", nil
+			return Draft{Pane: "draft", Line: "draft"}, nil
 		}
-		return "", nil
+		return Draft{}, nil
 	})
 	if err != nil {
 		t.Fatalf("SubmitTextContext: %v", err)
@@ -257,12 +257,12 @@ func TestRetryAfterALineBreakScrollsThePane(t *testing.T) {
 	waitForPane(t, driver, id, "ready")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := driver.SubmitTextContext(ctx, id, text, func() (string, error) {
+	_, err := driver.SubmitTextContext(ctx, id, text, func() (Draft, error) {
 		pane, err := driver.CapturePane(id)
 		if strings.Contains(pane, "[Pasted text]") && !strings.Contains(pane, "accepted") {
-			return pane, err
+			return Draft{Pane: pane, Line: "[Pasted text]"}, err
 		}
-		return "", err
+		return Draft{}, err
 	})
 	testenv.Must(t, err)
 	waitForPane(t, driver, id, "accepted")
@@ -298,7 +298,7 @@ esac
 `
 			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
 			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
-			_, err := driver.SubmitTextContext(context.Background(), "x1", "first\nsecond", func() (string, error) { return "draft", nil })
+			_, err := driver.SubmitTextContext(context.Background(), "x1", "first\nsecond", func() (Draft, error) { return Draft{Pane: "draft", Line: "draft"}, nil })
 			if !errors.Is(err, ErrUnsubmitted) || fault == "unreadable" && !strings.Contains(err.Error(), "history unavailable") {
 				t.Fatalf("unverified scroll: %v", err)
 			}
@@ -359,12 +359,12 @@ func TestSubmitTextStillPressesEnterWithoutARetrySnapshot(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			reads := 0
-			result, err := driver.SubmitTextContext(ctx, "x1", "message", func() (string, error) {
+			result, err := driver.SubmitTextContext(ctx, "x1", "message", func() (Draft, error) {
 				reads++
 				if reads == 1 {
-					return "draft", nil
+					return Draft{Pane: "draft", Line: "draft"}, nil
 				}
-				return "", nil
+				return Draft{}, nil
 			})
 			if err != nil || result.Phase != SendPhaseSubmitted {
 				t.Fatalf("submit with a failed retry snapshot = %+v, %v", result, err)
@@ -373,30 +373,64 @@ func TestSubmitTextStillPressesEnterWithoutARetrySnapshot(t *testing.T) {
 	}
 }
 
-// An opening alone can match a shorter replacement draft. A first echo
-// followed by a stalled snapshot must not turn it into a retry target.
+// A shorter draft can match a half-drawn paste even when the extra
+// capture succeeds. Neither that capture nor the first echo is enough.
 func TestRetryNeedsMoreThanTheMessageOpening(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
-	dir := t.TempDir()
-	script := "#!/bin/sh\ncd " + ShellQuote(dir) + " || exit 1\n" + `
+	for _, tc := range []struct {
+		name, text string
+		slow       bool
+	}{
+		{"first line", "first\nsecond", true},
+		{"partial first line", "first command and more", true},
+		{"early snapshot", "first command and more", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fault := ""
+			if tc.slow {
+				fault = "case \"$*\" in *\"-S -1\"*) exec sleep 10 ;; esac"
+			}
+			script := "#!/bin/sh\ncd " + ShellQuote(dir) + " || exit 1\n" + `
 case "$*" in
   *paste-buffer*) touch pasted ;;
   *send-keys*) echo Enter >> keys ;;
   *capture-pane*)
-    case "$*" in *"-S -1"*) exec sleep 10 ;; esac
+    ` + fault + `
     if [ -e pasted ]; then echo first; else echo prompt; fi ;;
 esac
 `
-	testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
-	driver := &Driver{bin: dir + "/tmux", socket: testSocket}
-	_, err := driver.SubmitTextContext(t.Context(), "x1", "first\nsecond", func() (string, error) { return "first\n", nil })
-	if !errors.Is(err, ErrUnsubmitted) || !strings.Contains(err.Error(), "retry snapshot") {
-		t.Fatalf("partial echo with a failed snapshot: %v", err)
+			testenv.Must(t, os.WriteFile(dir+"/tmux", []byte(script), 0o700))
+			driver := &Driver{bin: dir + "/tmux", socket: testSocket}
+			_, err := driver.SubmitTextContext(t.Context(), "x1", tc.text, func() (Draft, error) {
+				return Draft{Pane: "first\n", Line: "first"}, nil
+			})
+			if !errors.Is(err, ErrUnsubmitted) || tc.slow && !strings.Contains(err.Error(), "retry snapshot") {
+				t.Fatalf("partial echo: %v", err)
+			}
+			keys, err := os.ReadFile(dir + "/keys")
+			testenv.Must(t, err)
+			if string(keys) != "Enter\n" {
+				t.Fatalf("sent %q", keys)
+			}
+		})
 	}
-	keys, err := os.ReadFile(dir + "/keys")
-	testenv.Must(t, err)
-	if string(keys) != "Enter\n" {
-		t.Fatalf("sent %q", keys)
+}
+
+func TestRetryRecognizesAWrappedPaste(t *testing.T) {
+	for _, tc := range []struct {
+		pane, line string
+		partial    bool
+	}{
+		{"┃ first\n┃ second", "second", false},
+		{"│ ❯ first  │\n│   sec  │", "│   sec", true},
+		{"▌ fir\n▌ st\n▌ second", "second", false},
+		{"┃ first\n┃", "┃", true},
+		{"❯ [Pasted text #1 +2 lines]", "[Pasted text #1 +2 lines]", false},
+	} {
+		if got := partialPaste("", tc.pane, "first\nsecond", tc.line); got != tc.partial {
+			t.Errorf("partial paste in %q = %v, want %v", tc.pane, got, tc.partial)
+		}
 	}
 }
 
@@ -412,8 +446,8 @@ func TestSubmitTextNeedsAVisiblePasteToRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	driver := &Driver{bin: stub, socket: testSocket}
-	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (string, error) {
-		return "draft", nil
+	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (Draft, error) {
+		return Draft{Pane: "draft", Line: "draft"}, nil
 	})
 	if !errors.Is(err, ErrUnsubmitted) {
 		t.Fatalf("SubmitTextContext = %v, want an unconfirmed submit", err)
@@ -435,12 +469,12 @@ func TestSubmitTextTakesNoSingleEmptyReadForASubmit(t *testing.T) {
 	driver := &Driver{bin: stub, socket: testSocket}
 
 	reads := 0
-	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (string, error) {
+	_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (Draft, error) {
 		reads++
 		if reads == 2 {
-			return "", nil
+			return Draft{}, nil
 		}
-		return "draft", nil
+		return Draft{Pane: "draft", Line: "draft"}, nil
 	})
 	if !errors.Is(err, ErrUnsubmitted) {
 		t.Fatalf("SubmitTextContext = %v, want a composer that read empty once and then held the paste to stay unsubmitted", err)

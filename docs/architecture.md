@@ -208,14 +208,18 @@ dropped after. Before retrying Enter, the driver checks that the pane still
 shows the same nonempty lines as just before the first Enter. A tool can
 take Enter as a line break. The extra capture is time-limited and skipped
 if the first Enter needs the remaining time. If that capture times out,
-only the earlier echo of the paste or its collapsed label can justify a
-retry. The visible text and row breaks must still match. A changed draft
-blocks the retry. A paste that times out in flight or a submission that
-cannot be confirmed reads as unsubmitted. It is never pasted again.
+the earlier pane that showed the composer fill must still match, including
+row breaks apart from terminal padding. Either capture can show a paste
+still being drawn. If the draft line the composer reports is part of
+the message, the full message must have appeared before Enter, allowing
+for wrapping and box borders. A collapsed label can still match. Two
+drafts drawn identically cannot be told apart. A paste that times out in
+flight or a submission that cannot be confirmed reads as unsubmitted.
+The manager never pastes it again.
 Text still in the composer holds the queue. The gate reads the composer
 from one capture that carries the caret (`tmux.CaretFrame`).
-`status.ComposerHoldsDraft` counts text
-on the composer row wherever the caret sits, for every tool. The hint a
+`status.ComposerDraftLine` and `status.ComposerHoldsDraft` use the same
+check for text wherever the caret sits, for every tool. The hint a
 tool draws into its empty composer is not text: it is told by a faint,
 italic or bright-black pen, or by the wording `input_placeholder` matches.
 The hold is based on the visible draft, so it outlives the manager, and

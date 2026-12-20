@@ -304,30 +304,31 @@ func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derive
 // carries the caret where the pane the poller read does not.
 func (p *Runner) promptCarriesTypedText(sess store.Session) (bool, error) {
 	draft, err := p.composerDraft(sess)
-	return draft != "", err
+	return draft.Line != "", err
 }
 
 // Keep the frame that showed the draft. A later read can already show a different one.
-func (p *Runner) composerDraft(sess store.Session) (string, error) {
+func (p *Runner) composerDraft(sess store.Session) (tmux.Draft, error) {
 	pane, _, caretY, err := p.tmux.CaretFrame(sess.ID)
 	if err != nil {
 		if !p.tmux.Exists(sess.ID) {
 			// The session died between the poll and now. There is no line
 			// left to protect, and the send that follows is what reports it
 			// and records the drop its sender needs to see.
-			return "", nil
+			return tmux.Draft{}, nil
 		}
-		return "", fmt.Errorf("read the composer in %s: %w", sess.Name, err)
+		return tmux.Draft{}, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
 	}
-	if !status.ComposerHoldsDraft(p.engine, sess.Tool, pane, caretY) {
-		return "", nil
+	line := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
+	if line == "" {
+		return tmux.Draft{}, nil
 	}
-	return ansi.Strip(pane), nil
+	return tmux.Draft{Pane: ansi.Strip(pane), Line: line}, nil
 }
 
 // draftCheck reads the composer afresh for the paste echo and submit checks.
-func (p *Runner) draftCheck(sess store.Session) func() (string, error) {
-	return func() (string, error) { return p.composerDraft(sess) }
+func (p *Runner) draftCheck(sess store.Session) func() (tmux.Draft, error) {
+	return func() (tmux.Draft, error) { return p.composerDraft(sess) }
 }
 
 // inboxEnvelope wraps the body so the receiving agent knows the text came
