@@ -119,8 +119,8 @@ func TestReleaseUnsentClaimLeavesALaterClaimAlone(t *testing.T) {
 	testenv.Must(t, st.ReleaseUnsentClaim(id, first))
 	claim(first.Add(time.Second), true)
 	testenv.Must(t, st.ReleaseUnsentClaim(id, first))
-	if dropped, err := st.DropAbandonedClaim(id, first, time.Now()); err != nil || dropped {
-		t.Fatalf("expired the wrong claim: %v, %v", dropped, err)
+	if retired, err := st.RetireAbandonedClaim(id, first, time.Now()); err != nil || retired {
+		t.Fatalf("expired the wrong claim: %v, %v", retired, err)
 	}
 	claim(first.Add(2*time.Second), false)
 }

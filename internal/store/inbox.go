@@ -249,14 +249,14 @@ func (s *Store) ReleaseUnsentClaim(id int64, claimedAt time.Time) error {
 	return err
 }
 
-// DropAbandonedClaim cannot drop a fresh claim made after another
-// manager released the first one, or a send it has since recorded.
-func (s *Store) DropAbandonedClaim(id int64, claimedAt, at time.Time) (bool, error) {
+// RetireAbandonedClaim records an uncertain send as unsubmitted. Only
+// expire that exact claim, never a later claim or a recorded submission.
+func (s *Store) RetireAbandonedClaim(id int64, claimedAt, at time.Time) (bool, error) {
 	stamp := encodeTime(at)
 	res, err := s.db.Exec(
-		`UPDATE session_inbox SET delivered_at = ?, dropped_at = ?
+		`UPDATE session_inbox SET delivered_at = ?, dropped_at = ?, unsubmitted_at = ?
 		 WHERE id = ? AND claimed_at = ? AND claimed_at != 0 AND delivered_at = 0`,
-		stamp, stamp, id, encodeTime(claimedAt))
+		stamp, stamp, stamp, id, encodeTime(claimedAt))
 	if err != nil {
 		return false, err
 	}

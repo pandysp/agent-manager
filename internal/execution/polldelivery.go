@@ -160,11 +160,11 @@ func (p *Runner) reconcileInboxClaim(sess store.Session, msg store.InboxMessage)
 	if time.Since(msg.ClaimedAt) < inboxClaimGrace {
 		return nil
 	}
-	dropped, err := p.store.DropAbandonedClaim(msg.ID, msg.ClaimedAt, time.Now())
-	if err != nil || !dropped {
+	retired, err := p.store.RetireAbandonedClaim(msg.ID, msg.ClaimedAt, time.Now())
+	if err != nil || !retired {
 		return err
 	}
-	return fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
+	return fmt.Errorf("unconfirmed message to %s from %s marked unsubmitted to avoid delivering it twice", sess.Name, msg.SenderName)
 }
 
 // maybeDeliverInbox types one queued message into a session that is at

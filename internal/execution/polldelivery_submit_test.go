@@ -173,8 +173,8 @@ func TestEndWaitsForAnInflightClaimEvenWithoutAPane(t *testing.T) {
 			}
 			want := "delivered"
 			if step == "abandon" {
-				want = "dropped"
-				if result.Err == nil || !strings.Contains(result.Err.Error(), "dropped an unconfirmed message") {
+				want = "unsubmitted"
+				if result.Err == nil || !strings.Contains(result.Err.Error(), "marked unsubmitted") {
 					t.Fatalf("abandoned send: %v", result.Err)
 				}
 			} else {
