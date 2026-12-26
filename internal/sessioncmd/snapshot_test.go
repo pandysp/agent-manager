@@ -10,6 +10,8 @@ import (
 	"github.com/YoanWai/agent-manager/internal/status"
 	"github.com/YoanWai/agent-manager/internal/store"
 	"github.com/google/uuid"
+
+	"github.com/YoanWai/agent-manager/internal/testenv"
 )
 
 func TestSnapshotHoldsWhatTheListsHoldPlusArchivedRows(t *testing.T) {
@@ -40,7 +42,7 @@ func TestSnapshotHoldsWhatTheListsHoldPlusArchivedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	if snapshot.Version != SnapshotVersion {
+	if snapshot.Version != 1 {
 		t.Fatalf("version = %d", snapshot.Version)
 	}
 	listed, err := h.sessions.List(h.caller.ID)
@@ -59,6 +61,26 @@ func TestSnapshotHoldsWhatTheListsHoldPlusArchivedRows(t *testing.T) {
 		if s.Queued != want {
 			t.Fatalf("%s queued = %d, want %d", s.Name, s.Queued, want)
 		}
+	}
+	raw, err := json.Marshal(snapshot)
+	testenv.Must(t, err)
+	var wire struct {
+		Sessions []map[string]json.RawMessage
+	}
+	testenv.Must(t, json.Unmarshal(raw, &wire))
+	var workerSeen bool
+	for _, row := range wire.Sessions {
+		if string(row["id"]) == `"`+worker.ID+`"` {
+			workerSeen = true
+			if got := string(row["spawned_by"]); got != `"`+h.caller.ID+`"` {
+				t.Fatalf("worker spawned_by = %q, want %q", got, h.caller.ID)
+			}
+		} else if _, ok := row["spawned_by"]; ok {
+			t.Fatalf("row without a source has spawned_by: %v", row)
+		}
+	}
+	if !workerSeen {
+		t.Fatal("worker missing from snapshot JSON")
 	}
 	if !slices.ContainsFunc(snapshot.Sessions, func(s Session) bool { return s.ID == archivedAgent.ID && s.Archived && !s.Running }) {
 		t.Fatalf("archived agent missing from %+v", snapshot.Sessions)
@@ -108,13 +130,9 @@ func TestSnapshotWithNoCallerReportsAnAwakeManager(t *testing.T) {
 		t.Fatalf("sessions with no caller = %+v", snapshot.Sessions)
 	}
 	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, err)
 	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Must(t, json.Unmarshal(raw, &keys))
 	if string(keys["terminals"]) != "[]" {
 		t.Fatalf("no terminals should encode as an empty list, got %s", keys["terminals"])
 	}
