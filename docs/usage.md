@@ -249,7 +249,7 @@ The id arrives one of two ways: CLIs with a `session_id_flag` launch under an id
 
 It asks to confirm first, and it works on a live session too: the running agent ends, then the fresh one launches. The conversation it was on is retired rather than resumed: the manager mints a new id for CLIs that take one (`session_id_flag`) and captures the new one for CLIs that mint their own. The retired conversation is left on disk untouched, and the row stops pointing at it, so a later `v` resumes the conversation the restart started rather than the context it dropped. The row changes hands only once the new agent is up, so a launch that cannot start (a CLI gone from `PATH`, a directory that moved) leaves the session on the conversation it had, still there for `v`.
 
-A launch prompt or setup note the agent has not received yet stays with the session through a restart or a revive, and so do its queued inbox messages. A session that ended itself with `kill_self` or `archive_self` comes back without the prompt and notes, since they belonged to the work it finished. Its messages still wait for it.
+A launch prompt or setup note still waiting to be typed in stays with the session through a restart or a revive, and so do its queued inbox messages. A prompt the CLI took on its command line is not sent again. A session that ended itself with `kill_self` or `archive_self` comes back without the waiting prompt and notes, since they belonged to the work it finished. Its messages still wait for it.
 
 ## Forking sessions
 

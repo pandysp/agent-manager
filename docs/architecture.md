@@ -228,8 +228,9 @@ submitted once they report the submit, since a submit hook can still turn
 it away. It is settled as delivered once the hooks report an event inside
 a turn, and as unsubmitted if the session comes to rest without one.
 An end waits for any send already in flight. If a manager dies during
-delivery, the message is retired as unsubmitted once its claim is older
-than `inboxClaimGrace`. A pending launch input is retired on the next poll.
+delivery, the message is retired as unsubmitted by the first delivery check
+after its claim is older than `inboxClaimGrace`. A pending launch input is
+retired by the next poll that reads its pane.
 Neither is typed again.
 
 Older binaries can still read the inbox. An unsubmitted message is dropped
