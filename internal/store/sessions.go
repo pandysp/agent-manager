@@ -28,6 +28,10 @@ type Session struct {
 	Acked        bool
 	CreatedAt    time.Time
 	LastStatusAt time.Time
+	// Flagged is a mark the user set by hand on an idle session. It reads
+	// status.Flagged until the user clears it, a new turn starts or the agent
+	// asks something.
+	Flagged bool
 	// AgentSessionID is the agent CLI's own conversation id (claude/grok/
 	// gemini/pi session UUID, codex rollout id, opencode/hermes session id).
 	// Revive resumes this exact conversation instead of the cwd's most recent one.
@@ -181,7 +185,7 @@ func (s *Store) createSession(sess Session, anchorID string, requireActive bool)
 }
 
 func (s *Store) ListSessions(includeArchived bool) ([]Session, error) {
-	query := `SELECT id, name, tool, cwd, group_name, status, archived, acked, created_at, last_status_at, agent_session_id, worktree_repo, worktree_branch, agent_launched_at, retired_agent_session_id, relaunch_snapshot, pending_inputs, pending_claimed, parent_id, launch_prompt, last_prompt, tmux_socket, model_provider, model, effort, profile, after_turn, after_turn_at, opened_without_session, environment, spawned_by
+	query := `SELECT id, name, tool, cwd, group_name, status, archived, acked, flagged, created_at, last_status_at, agent_session_id, worktree_repo, worktree_branch, agent_launched_at, retired_agent_session_id, relaunch_snapshot, pending_inputs, pending_claimed, parent_id, launch_prompt, last_prompt, tmux_socket, model_provider, model, effort, profile, after_turn, after_turn_at, opened_without_session, environment, spawned_by
 	          FROM sessions`
 	if !includeArchived {
 		query += ` WHERE archived = 0`
@@ -196,11 +200,11 @@ func (s *Store) ListSessions(includeArchived bool) ([]Session, error) {
 	var sessions []Session
 	for rows.Next() {
 		var sess Session
-		var archived, acked, pendingClaimed, openedWithoutSession int
+		var archived, acked, flagged, pendingClaimed, openedWithoutSession int
 		var created, lastStatus, agentLaunched, afterTurnAt int64
 		var pendingInputs, relaunchSnapshot string
 		if err := rows.Scan(&sess.ID, &sess.Name, &sess.Tool, &sess.Cwd,
-			&sess.Group, &sess.Status, &archived, &acked, &created, &lastStatus,
+			&sess.Group, &sess.Status, &archived, &acked, &flagged, &created, &lastStatus,
 			&sess.AgentSessionID, &sess.WorktreeRepo, &sess.WorktreeBranch,
 			&agentLaunched, &sess.RetiredAgentSessionID, &relaunchSnapshot, &pendingInputs, &pendingClaimed,
 			&sess.ParentID, &sess.LaunchPrompt, &sess.LastPrompt, &sess.TmuxSocket,
@@ -215,6 +219,7 @@ func (s *Store) ListSessions(includeArchived bool) ([]Session, error) {
 		}
 		sess.Archived = archived != 0
 		sess.Acked = acked != 0
+		sess.Flagged = flagged != 0
 		sess.PendingInputClaimed = pendingClaimed != 0
 		sess.CreatedAt = decodeTime(created)
 		sess.LastStatusAt = decodeTime(lastStatus)
@@ -228,14 +233,14 @@ func (s *Store) ListSessions(includeArchived bool) ([]Session, error) {
 
 func (s *Store) Get(id string) (Session, error) {
 	var sess Session
-	var archived, acked, pendingClaimed, openedWithoutSession int
+	var archived, acked, flagged, pendingClaimed, openedWithoutSession int
 	var created, lastStatus, agentLaunched, afterTurnAt int64
 	var pendingInputs, relaunchSnapshot string
 	err := s.db.QueryRow(
-		`SELECT id, name, tool, cwd, group_name, status, archived, acked, created_at, last_status_at, agent_session_id, worktree_repo, worktree_branch, agent_launched_at, retired_agent_session_id, relaunch_snapshot, pending_inputs, pending_claimed, parent_id, launch_prompt, last_prompt, tmux_socket, model_provider, model, effort, profile, after_turn, after_turn_at, opened_without_session, environment, spawned_by
+		`SELECT id, name, tool, cwd, group_name, status, archived, acked, flagged, created_at, last_status_at, agent_session_id, worktree_repo, worktree_branch, agent_launched_at, retired_agent_session_id, relaunch_snapshot, pending_inputs, pending_claimed, parent_id, launch_prompt, last_prompt, tmux_socket, model_provider, model, effort, profile, after_turn, after_turn_at, opened_without_session, environment, spawned_by
 		 FROM sessions WHERE id = ?`, id,
 	).Scan(&sess.ID, &sess.Name, &sess.Tool, &sess.Cwd, &sess.Group,
-		&sess.Status, &archived, &acked, &created, &lastStatus, &sess.AgentSessionID,
+		&sess.Status, &archived, &acked, &flagged, &created, &lastStatus, &sess.AgentSessionID,
 		&sess.WorktreeRepo, &sess.WorktreeBranch, &agentLaunched, &sess.RetiredAgentSessionID, &relaunchSnapshot, &pendingInputs, &pendingClaimed,
 		&sess.ParentID, &sess.LaunchPrompt, &sess.LastPrompt, &sess.TmuxSocket,
 		&sess.Choice.Provider, &sess.Choice.Model, &sess.Choice.Effort, &sess.Choice.Profile, &sess.AfterTurn, &afterTurnAt, &openedWithoutSession, &sess.Environment, &sess.SpawnedBy)
@@ -250,6 +255,7 @@ func (s *Store) Get(id string) (Session, error) {
 	}
 	sess.Archived = archived != 0
 	sess.Acked = acked != 0
+	sess.Flagged = flagged != 0
 	sess.PendingInputClaimed = pendingClaimed != 0
 	sess.CreatedAt = decodeTime(created)
 	sess.LastStatusAt = decodeTime(lastStatus)
@@ -353,37 +359,55 @@ func (s *Store) SwapStatus(id, newStatus string) (previous string, err error) {
 	return previous, tx.Commit()
 }
 
-// UpdateStatusOnSocket writes only for the run and request the poll saw.
-// A pane on the same socket can already belong to a replacement. Only
-// the manager whose write moved the status announces the transition.
-func (s *Store) UpdateStatusOnSocket(sess Session, newStatus, socket string) (written, changed bool, previous string, err error) {
+// UpdateStatusOnSocket writes a status only while the row is still this
+// manager's to speak for: claimed by this tmux server, or claimed by none.
+// It reports whether the write landed, so a manager whose listing predates
+// another one claiming the row leaves that row's status alone rather than
+// announcing what it derived from a pane it cannot see. It also reports
+// whether this write is what moved the stored status: managers sharing a
+// server derive the same transition, and only one of them may announce it.
+// An idle verdict keeps a flag and is stored as flagged. Any other ends the
+// flag and counts as a move from idle. The flag is read here because the user
+// can set or clear it after the caller listed the row. stored is the status
+// written, empty when the write did not land. It lands only for the launch and
+// the end request the poll saw: a pane on the same socket can already belong
+// to a replacement.
+func (s *Store) UpdateStatusOnSocket(sess Session, newStatus, socket string) (stored string, changed bool, previous string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return false, false, "", err
+		return "", false, "", err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRow(`SELECT status FROM sessions WHERE id = ? AND tmux_socket IN ('', ?)
+	var flagged bool
+	err = tx.QueryRow(`SELECT status, flagged FROM sessions WHERE id = ? AND tmux_socket IN ('', ?)
 		AND agent_launched_at = ? AND after_turn_at = ?`,
-		sess.ID, socket, encodeTime(sess.AgentLaunchedAt), encodeTime(sess.AfterTurnAt)).Scan(&previous)
+		sess.ID, socket, encodeTime(sess.AgentLaunchedAt), encodeTime(sess.AfterTurnAt)).Scan(&previous, &flagged)
 	if err == sql.ErrNoRows {
-		return false, false, "", nil
+		return "", false, "", nil
 	}
 	if err != nil {
-		return false, false, "", err
+		return "", false, "", err
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET status = ?, last_status_at = ? WHERE id = ?`,
-		newStatus, encodeTime(time.Now()), sess.ID); err != nil {
-		return false, false, "", err
+	ended := flagged && newStatus != status.Idle
+	if ended && previous == status.Flagged {
+		previous = status.Idle
+	} else if flagged && !ended {
+		newStatus = status.Flagged
 	}
-	return true, previous != newStatus, previous, tx.Commit()
+	if _, err := tx.Exec(`UPDATE sessions SET status = ?, last_status_at = ?,
+		acked = CASE WHEN ? THEN 0 ELSE acked END, flagged = ? WHERE id = ?`,
+		newStatus, encodeTime(time.Now()), ended, boolToInt(flagged && !ended), sess.ID); err != nil {
+		return "", false, "", err
+	}
+	return newStatus, previous != newStatus, previous, tx.Commit()
 }
 
 // Acknowledge atomically marks a session idle and acked if its stored
 // status is still finished or waiting. A newer status makes the operation a
-// no-op.
+// no-op. Clearing a flag leaves acked and last_status_at alone, as Flag does.
 func (s *Store) Acknowledge(id string) error {
 	res, err := s.db.Exec(
-		`UPDATE sessions SET status = ?, acked = 1, last_status_at = ? WHERE id = ? AND status IN (?, ?)`,
+		`UPDATE sessions SET status = ?, acked = CASE WHEN flagged = 1 THEN acked ELSE 1 END, flagged = 0, last_status_at = CASE WHEN flagged = 1 THEN last_status_at ELSE ? END WHERE id = ? AND status IN (?, ?)`,
 		status.Idle, encodeTime(time.Now()), id, status.Finished, status.Waiting)
 	if err != nil {
 		return err
@@ -393,10 +417,11 @@ func (s *Store) Acknowledge(id string) error {
 
 // SetAcked marks whether the user has acknowledged the session's last
 // finished turn; an acked session renders idle even while its pane still
-// shows the finished turn.
+// shows the finished turn. Either way the session has moved on, so a flag
+// set by hand is cleared with it.
 func (s *Store) SetAcked(id string, acked bool) error {
 	res, err := s.db.Exec(
-		`UPDATE sessions SET acked = ? WHERE id = ?`, boolToInt(acked), id)
+		`UPDATE sessions SET acked = ?, `+clearFlag+` WHERE id = ?`, boolToInt(acked), id)
 	if err != nil {
 		return err
 	}
@@ -556,7 +581,7 @@ func (s *Store) AdoptRevivedConversation(id, tool, agentSessionID string, launch
 		return err
 	}
 	res, err := tx.Exec(
-		`UPDATE sessions SET agent_session_id = ?, relaunch_snapshot = '', pending_inputs = '[]', pending_claimed = 0
+		`UPDATE sessions SET agent_session_id = ?, relaunch_snapshot = ''
 		 WHERE id = ? AND tool = ? AND agent_launched_at = ?`,
 		agentSessionID, id, tool, launch)
 	if err != nil {
@@ -614,34 +639,20 @@ func LaunchStamp(launchedAt time.Time) int64 {
 	return encodeTime(launchedAt)
 }
 
-// BindRestart mirrors a restart in a loaded row. Launch inputs belong to
-// the conversation that was left behind. Inbox messages belong to the row.
-func (sess *Session) BindRestart(agentSessionID string, launchedAt time.Time) {
-	if sess.AgentSessionID != "" {
-		sess.RetiredAgentSessionID = sess.AgentSessionID
-	}
-	sess.AgentSessionID = agentSessionID
-	sess.AgentLaunchedAt = launchedAt
-	sess.PendingInputs = nil
-	sess.PendingInputClaimed = false
-}
-
-// RecordRelaunch publishes a new pane in one write before the start hook.
-// A failed restart must leave the previous conversation and its launch
-// inputs available for revival.
-func (s *Store) RecordRelaunch(sess Session, restart bool) error {
-	query := `UPDATE sessions SET tmux_socket = ?, status = ?, last_status_at = ?, acked = 0, agent_launched_at = ?`
-	args := []any{sess.TmuxSocket, status.Starting, encodeTime(time.Now()), encodeTime(sess.AgentLaunchedAt)}
-	if restart {
-		query += `, retired_agent_session_id = CASE WHEN agent_session_id != '' THEN agent_session_id ELSE retired_agent_session_id END,
-			agent_session_id = ?, pending_inputs = '[]', pending_claimed = 0`
-		args = append(args, sess.AgentSessionID)
-	}
-	res, err := s.db.Exec(query+" WHERE id = ?", append(args, sess.ID)...)
+// RestartAgent rebinds a session to a fresh agent run: the conversation it
+// was resuming is retired, the new one (empty until capture for tools that
+// mint their own id) takes its place, and the launch clock moves to now.
+func (s *Store) RestartAgent(id, agentSessionID string, launchedAt time.Time) error {
+	res, err := s.db.Exec(
+		`UPDATE sessions SET
+			retired_agent_session_id = CASE WHEN agent_session_id != '' THEN agent_session_id ELSE retired_agent_session_id END,
+			agent_session_id = ?,
+			agent_launched_at = ?
+		 WHERE id = ?`, agentSessionID, encodeTime(launchedAt), id)
 	if err != nil {
 		return err
 	}
-	return requireRow(res, sess.ID)
+	return requireRow(res, id)
 }
 
 // SetAgentLaunchedAt records when the agent now in the pane started, without
@@ -685,58 +696,6 @@ func (s *Store) Snapshot(id string) (string, error) {
 		return "", nil
 	}
 	return snapshot, err
-}
-
-// RequestAfterTurn files action to run once the session's current turn
-// ends. The caller is mid-turn, so the row is stamped working with it: a
-// resting status the poll has yet to move off would otherwise read as the
-// end of a turn still running.
-func (s *Store) RequestAfterTurn(id, action string, at time.Time) error {
-	res, err := s.db.Exec(
-		`UPDATE sessions SET after_turn = ?, after_turn_at = ?, status = ?, last_status_at = ? WHERE id = ?`,
-		action, encodeTime(at), status.Working, encodeTime(at), id)
-	if err != nil {
-		return err
-	}
-	return requireRow(res, id)
-}
-
-func (sess Session) StaleAfterTurn() bool {
-	return sess.AfterTurn != "" && sess.AfterTurnAt.Before(sess.LaunchTime())
-}
-
-func (s *Store) ClearAfterTurn(id string) error {
-	res, err := s.db.Exec(`UPDATE sessions SET after_turn = '', after_turn_at = 0 WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	return requireRow(res, id)
-}
-
-// ClearStaleAfterTurn must not withdraw a request filed by the new
-// launch since the poller listed the old one.
-func (s *Store) ClearStaleAfterTurn(sess Session) error {
-	res, err := s.db.Exec(
-		`UPDATE sessions SET after_turn = '', after_turn_at = 0 WHERE id = ? AND after_turn_at = ?`,
-		sess.ID, encodeTime(sess.AfterTurnAt))
-	if err != nil {
-		return err
-	}
-	return s.requireRowOrNoop(res, sess.ID)
-}
-
-// CompleteAfterTurn retires inputs meant only for the launch that ended.
-// A canceled or stale request leaves them alone. Inbox messages belong
-// to the session and still wait for it when it comes back.
-func (s *Store) CompleteAfterTurn(sess Session) (Session, error) {
-	_, err := s.db.Exec(
-		`UPDATE sessions SET after_turn = '', after_turn_at = 0, pending_inputs = '[]', pending_claimed = 0,
-		 archived = archived OR ? WHERE id = ? AND agent_launched_at = ?`,
-		sess.AfterTurn == AfterTurnArchive, sess.ID, encodeTime(sess.AgentLaunchedAt))
-	if err != nil {
-		return Session{}, err
-	}
-	return s.RequireSession(sess.ID)
 }
 
 func (s *Store) SetArchived(id string, archived bool) error {

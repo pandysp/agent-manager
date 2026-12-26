@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YoanWai/agent-manager/internal/config"
 	"github.com/YoanWai/agent-manager/internal/git"
 	"github.com/YoanWai/agent-manager/internal/launch"
 	"github.com/YoanWai/agent-manager/internal/status"
@@ -30,7 +31,7 @@ func TestLifecycleLaunchRollsBackPaneAndHookWhenStoreRejectsRow(t *testing.T) {
 	testenv.Must(t, os.MkdirAll(runtime.Hooks.Dir(), 0o755))
 	testenv.Must(t, os.WriteFile(runtime.Hooks.StatusFile(sess.ID), []byte("stale"), 0o644))
 	if _, err := lifecycle.Launch(LaunchRequest{
-		Session: sess, Tool: runtime.Config.Tools[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24},
+		Session: sess, Tool: runtime.Config.CLIs[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24},
 	}); err == nil {
 		t.Fatal("duplicate row launch succeeded")
 	}
@@ -51,7 +52,7 @@ func TestLifecycleLaunchReturnsLabelFailureAfterPersisting(t *testing.T) {
 	lifecycle.setLabel = func(string, string) error { return want }
 	sess := store.Session{ID: "labelerr", Name: "label-error", Tool: "echoer", Cwd: t.TempDir(), Status: status.Starting}
 	result, err := lifecycle.Launch(LaunchRequest{
-		Session: sess, Tool: runtime.Config.Tools[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24},
+		Session: sess, Tool: runtime.Config.CLIs[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24},
 	})
 	testenv.Must(t, err)
 	if !errors.Is(result.LabelError, want) {
@@ -277,7 +278,7 @@ func TestLifecycleLaunchReportsFailedPaneRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess := store.Session{ID: "rollback-failure", Name: "rollback", Tool: "echoer", Cwd: t.TempDir(), Status: status.Starting}
-	_, err = lifecycle.Launch(LaunchRequest{Session: sess, Tool: runtime.Config.Tools[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24}})
+	_, err = lifecycle.Launch(LaunchRequest{Session: sess, Tool: runtime.Config.CLIs[sess.Tool], BaseCommand: "sleep 30", Pane: PaneSize{Width: 80, Height: 24}})
 	if !errors.Is(err, rollbackErr) || !strings.Contains(err.Error(), sess.ID) || !strings.Contains(err.Error(), "has no row") || !strings.Contains(err.Error(), "row persistence failed") {
 		t.Fatalf("rollback error omitted persistence or surviving pane context: %v", err)
 	}
@@ -423,9 +424,9 @@ func TestLifecycleEndAfterTurnKillsAndKeepsTheRow(t *testing.T) {
 	}
 }
 
-// A fresh conversation must not receive the previous launch's input,
-// even when no end was requested. Ordinary revive keeps that input.
-func TestOnlyRevivingTheSameConversationKeepsLaunchInput(t *testing.T) {
+// An agent can stall before it takes the task it was launched with. The
+// next launch still gets it, whichever way the session is brought back.
+func TestARelaunchKeepsLaunchInputTheAgentNeverReceived(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
 	for _, action := range []string{"restart", "switch", "revive"} {
 		t.Run(action, func(t *testing.T) {
@@ -456,12 +457,8 @@ func TestOnlyRevivingTheSameConversationKeepsLaunchInput(t *testing.T) {
 			testenv.Must(t, err)
 			row, err := h.store.Get(created.ID)
 			testenv.Must(t, err)
-			var want []string
-			if action == "revive" {
-				want = before.PendingInputs
-			}
 			for _, got := range []store.Session{row, result.Session} {
-				if !slices.Equal(got.PendingInputs, want) || got.PendingInputClaimed {
+				if !slices.Equal(got.PendingInputs, before.PendingInputs) || got.PendingInputClaimed {
 					t.Fatalf("%s left pending inputs %q, claimed=%v", action, got.PendingInputs, got.PendingInputClaimed)
 				}
 			}
@@ -484,9 +481,9 @@ func TestFailedRestartLeavesLaunchInputForRevive(t *testing.T) {
 	}
 
 	runtime := harnessRuntime(t, h)
-	tool := runtime.Config.Tools[before.Tool]
+	tool := runtime.Config.CLIs[before.Tool]
 	tool.Command = "am-missing-restart-binary"
-	runtime.Config.Tools[before.Tool] = tool
+	runtime.Config.CLIs[before.Tool] = tool
 	owner, err := NewLifecycle(runtime)
 	testenv.Must(t, err)
 	if _, err := owner.Restart(before, PaneSize{}); err == nil || !strings.Contains(err.Error(), tool.Command) || h.driver.Exists(before.ID) {
@@ -504,30 +501,6 @@ func TestFailedRestartLeavesLaunchInputForRevive(t *testing.T) {
 
 // The last screen is saved between reading the request and killing the
 // pane. A second manager must not launch into that gap.
-func TestLateRestartFailureKeepsTheOldConversationAndItsInput(t *testing.T) {
-	h := newSessionHarness(t)
-	sess := store.Session{ID: "restarted", Name: "restarted", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead,
-		AgentSessionID: "old-conversation", PendingInputs: []string{"setup note"}}
-	testenv.Must(t, h.store.CreateSession(sess))
-	db, err := sql.Open("sqlite", filepath.Join(h.sessions.configDir, "state.db"))
-	testenv.Must(t, err)
-	defer db.Close()
-	_, err = db.Exec("CREATE TRIGGER refuse_ack BEFORE UPDATE OF acked ON sessions WHEN NEW.id = 'restarted' BEGIN SELECT RAISE(ABORT, 'ack write refused'); END")
-	testenv.Must(t, err)
-	owner, rec := recordingLifecycle(t, h)
-	if _, err := owner.Restart(sess, PaneSize{Width: 80, Height: 24}); err == nil || !strings.Contains(err.Error(), "ack write refused") {
-		t.Fatalf("restart: %v", err)
-	}
-	if len(rec.Events()) != 0 {
-		t.Errorf("announced a launch that never committed: %v", eventNames(rec.Events()))
-	}
-	got, err := h.store.Get(sess.ID)
-	testenv.Must(t, err)
-	if h.driver.Exists(sess.ID) || got.AgentSessionID != sess.AgentSessionID || !got.AgentLaunchedAt.IsZero() || !slices.Equal(got.PendingInputs, sess.PendingInputs) {
-		t.Fatalf("failed restart left conversation %q, launch %v, inputs %q", got.AgentSessionID, got.AgentLaunchedAt, got.PendingInputs)
-	}
-}
-
 func TestEndHoldsTheSessionThroughTheKill(t *testing.T) {
 	for _, action := range []string{store.AfterTurnArchive, store.AfterTurnKill} {
 		t.Run(action, func(t *testing.T) {
@@ -609,7 +582,7 @@ func TestLifecycleSpawnHandsBackTheWorktreeWhenLaunchFails(t *testing.T) {
 	testenv.Must(t, h.store.CreateSession(taken))
 	_, err = lifecycle.Spawn(SpawnRequest{
 		Session:  store.Session{ID: taken.ID, Name: "spawned", Tool: "echoer", Cwd: repo.root},
-		Tool:     runtime.Config.Tools["echoer"],
+		Tool:     runtime.Config.CLIs["echoer"],
 		Plan:     launch.Plan{Command: "sleep 30"},
 		Pane:     PaneSize{Width: 80, Height: 24},
 		Worktree: &WorktreeRequest{Base: repo.baseRef},
@@ -633,9 +606,14 @@ func TestRelaunchKillsTheNewPaneWhenItsLaunchCannotPersist(t *testing.T) {
 	testenv.Must(t, err)
 	sess := store.Session{ID: "phoenix1", Name: "phoenix", Tool: "echoer", Cwd: t.TempDir(), Status: status.Dead}
 	testenv.Must(t, h.store.CreateSession(sess))
-	tool := runtime.Config.Tools[sess.Tool]
-	testenv.Must(t, h.store.Delete(sess.ID))
-	_, err = lifecycle.launchExisting(sess, tool, "sleep 30", PaneSize{Width: 80, Height: 24}, false, false, "", sess.AgentSessionID)
+	tool := runtime.Config.CLIs[sess.Tool]
+	bind := func(launchedAt time.Time) error {
+		if err := h.store.Delete(sess.ID); err != nil {
+			return err
+		}
+		return h.store.SetAgentLaunchedAt(sess.ID, launchedAt)
+	}
+	_, err = lifecycle.launchExisting(sess, tool, "sleep 30", PaneSize{Width: 80, Height: 24}, false, false, "", sess.AgentSessionID, bind)
 	if !errors.Is(err, store.ErrSessionGone) {
 		t.Fatalf("relaunch error = %v, want ErrSessionGone", err)
 	}
@@ -787,6 +765,32 @@ func TestFailedGroupRestoreReportsRollbackFailure(t *testing.T) {
 	}
 	if !h.driver.Exists(first.ID) || len(result.Sessions) != 1 || result.Sessions[0].Status != status.Starting || !result.Sessions[0].Archived {
 		t.Fatalf("rollback result hid running archived pane: %+v", result)
+	}
+}
+
+func TestRestartKeepsThePaneOfAnOutdatedCLI(t *testing.T) {
+	testenv.SkipPOSIXShell(t)
+	h := newSessionHarness(t)
+	runtime := harnessRuntime(t, h)
+	lifecycle, err := NewLifecycle(runtime)
+	testenv.Must(t, err)
+	created, err := h.sessions.Create(h.caller.ID, CreateSessionOptions{Name: "worker", Prompt: "hold the line"})
+	testenv.Must(t, err)
+	sess, err := h.store.RequireSession(created.ID)
+	testenv.Must(t, err)
+	cli := filepath.Join(t.TempDir(), "old-cli")
+	testenv.Must(t, os.WriteFile(cli, []byte("#!/bin/sh\necho 'old-cli 0.1.0'\n"), 0o755))
+	tool := runtime.Config.CLIs[sess.Tool]
+	tool.Command, tool.MinimumVersion = cli, "9.0.0"
+	runtime.Config.CLIs[sess.Tool] = tool
+
+	_, err = lifecycle.Restart(sess, PaneSize{80, 24})
+	var outdated config.OutdatedToolError
+	if !errors.As(err, &outdated) {
+		t.Fatalf("Restart err = %v, want the outdated CLI refused", err)
+	}
+	if !h.driver.Exists(sess.ID) {
+		t.Fatal("a refused restart ended the running pane")
 	}
 }
 

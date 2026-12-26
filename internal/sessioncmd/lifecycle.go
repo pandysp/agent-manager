@@ -23,7 +23,7 @@ type PaneSize struct {
 
 type LaunchRequest struct {
 	Session          store.Session
-	Tool             config.Tool
+	Tool             config.CLI
 	BaseCommand      string
 	Pane             PaneSize
 	BesideSessionID  string
@@ -165,7 +165,7 @@ type WorktreeRequest struct {
 
 type SpawnRequest struct {
 	Session  store.Session
-	Tool     config.Tool
+	Tool     config.CLI
 	Plan     launch.Plan
 	Pane     PaneSize
 	Worktree *WorktreeRequest
@@ -352,9 +352,9 @@ func (l *Lifecycle) revive(id string, pane PaneSize, reason, resume string) (Rel
 	if sess.Archived && reason != lifecyclehook.ReasonRestore {
 		return RelaunchResult{}, fmt.Errorf("session %s is archived; restore it before reviving", sess.Name)
 	}
-	tool, ok := l.runtime.Config.Tools[sess.Tool]
+	tool, ok := l.runtime.Config.Pane(sess.Tool)
 	if !ok {
-		return RelaunchResult{}, fmt.Errorf("tool %s is no longer configured", sess.Tool)
+		return RelaunchResult{}, fmt.Errorf("%s is no longer configured", sess.Tool)
 	}
 	if _, err := resolveTerminalDirectory(sess.Cwd); err != nil {
 		return RelaunchResult{}, fmt.Errorf("working directory no longer exists: %s", sess.Cwd)
@@ -369,7 +369,7 @@ func (l *Lifecycle) revive(id string, pane PaneSize, reason, resume string) (Rel
 			return RelaunchResult{}, err
 		}
 	}
-	if tool.Shell && l.runtime.Driver.Exists(sess.ID) {
+	if l.runtime.Config.IsTool(sess.Tool) && l.runtime.Driver.Exists(sess.ID) {
 		return RelaunchResult{}, fmt.Errorf("%s is a shell; its pane is already open", sess.Name)
 	}
 	degraded := func(sess store.Session) bool {
@@ -386,7 +386,7 @@ func (l *Lifecycle) revive(id string, pane PaneSize, reason, resume string) (Rel
 		relaunched.Status = status.Starting
 		return RelaunchResult{Session: relaunched, LaunchedAt: relaunched.AgentLaunchedAt, ReusedPane: true, Degraded: degraded(relaunched), Warning: warning}, nil
 	}
-	if sess, err = settleBeforeRevive(l.runtime.Store, l.runtime.Hooks, sess, tool.SessionReport, true); err != nil {
+	if sess, err = settleBeforeRevive(l.runtime.Store, l.runtime.Hooks, sess, tool, true); err != nil {
 		return RelaunchResult{}, err
 	}
 	tool = tool.WithChoice(sess.Choice)
@@ -396,7 +396,9 @@ func (l *Lifecycle) revive(id string, pane PaneSize, reason, resume string) (Rel
 	}
 	chosen := sess
 	chosen.AgentSessionID = conversation
-	result, err := l.launchExisting(sess, tool, launch.ReviveCommand(tool, conversation), pane, degraded(chosen), override.id == "", reason, conversation)
+	result, err := l.launchExisting(sess, tool, launch.ReviveCommand(tool, conversation), pane, degraded(chosen), override.id == "", reason, conversation, func(at time.Time) error {
+		return l.runtime.Store.SetAgentLaunchedAt(sess.ID, at)
+	})
 	if err != nil {
 		return result, err
 	}
@@ -427,12 +429,16 @@ func (l *Lifecycle) Restart(listed store.Session, pane PaneSize) (RelaunchResult
 	if sess.Archived {
 		return RelaunchResult{}, fmt.Errorf("session %s is archived; restore it before restarting", sess.Name)
 	}
-	tool, ok := l.runtime.Config.Tools[sess.Tool]
+	tool, ok := l.runtime.Config.Pane(sess.Tool)
 	if !ok {
-		return RelaunchResult{}, fmt.Errorf("tool %s is no longer configured", sess.Tool)
+		return RelaunchResult{}, fmt.Errorf("%s is no longer configured", sess.Tool)
 	}
 	if _, err := resolveTerminalDirectory(sess.Cwd); err != nil {
 		return RelaunchResult{}, fmt.Errorf("working directory no longer exists: %s", sess.Cwd)
+	}
+	// The launch checks this too, but only once the running pane is gone.
+	if err := config.CheckVersion(tool); err != nil {
+		return RelaunchResult{}, err
 	}
 	if l.runtime.Driver.Exists(sess.ID) {
 		if _, err := l.kill(sess, lifecyclehook.ReasonRestart); err != nil {
@@ -448,12 +454,20 @@ func (l *Lifecycle) Restart(listed store.Session, pane PaneSize) (RelaunchResult
 	if err := SnapshotRelaunch(l.runtime.Store, sess, tool, agentSessionID); err != nil {
 		return RelaunchResult{}, err
 	}
-	result, err := l.launchExisting(sess, tool, baseCommand, pane, false, false, lifecyclehook.ReasonRestart, agentSessionID)
+	result, err := l.launchExisting(sess, tool, baseCommand, pane, false, false, lifecyclehook.ReasonRestart, agentSessionID, func(at time.Time) error {
+		return l.runtime.Store.RestartAgent(sess.ID, agentSessionID, at)
+	})
+	if err == nil {
+		if result.Session.AgentSessionID != "" {
+			result.Session.RetiredAgentSessionID = result.Session.AgentSessionID
+		}
+		result.Session.AgentSessionID = agentSessionID
+	}
 	result.Conversation = agentSessionID
 	return result, err
 }
 
-func (l *Lifecycle) launchExisting(sess store.Session, tool config.Tool, baseCommand string, pane PaneSize, degraded, injectPicker bool, reason, conversation string) (RelaunchResult, error) {
+func (l *Lifecycle) launchExisting(sess store.Session, tool config.CLI, baseCommand string, pane PaneSize, degraded, injectPicker bool, reason, conversation string, bind func(time.Time) error) (result RelaunchResult, launchErr error) {
 	launchedAt := time.Now()
 	profile, err := l.runtime.Store.LaunchEnv(sess.Environment)
 	if err != nil {
@@ -470,21 +484,36 @@ func (l *Lifecycle) launchExisting(sess store.Session, tool config.Tool, baseCom
 	if err := l.createPane(sess, command, env, size); err != nil {
 		return RelaunchResult{}, err
 	}
-	sess.Status, sess.Acked = status.Starting, false
-	sess.AgentLaunchedAt = launchedAt
-	sess.TmuxSocket = l.runtime.Driver.SocketPath()
-	restart := reason == lifecyclehook.ReasonRestart
-	if restart {
-		sess.BindRestart(conversation, launchedAt)
+	var announced bool
+	stopped := sess
+	defer func() {
+		if launchErr != nil {
+			_, cleanupErr := l.stopFailedLaunch(stopped, announced)
+			if cleanupErr != nil {
+				launchErr = errors.Join(launchErr, fmt.Errorf("stop failed launch of %s: %w", sess.Name, cleanupErr))
+			}
+		}
+	}()
+	if err := bind(launchedAt); err != nil {
+		return RelaunchResult{}, err
 	}
-	if err := l.runtime.Store.RecordRelaunch(sess, restart); err != nil {
-		_, cleanupErr := l.stopFailedLaunch(sess, false)
-		return RelaunchResult{}, errors.Join(err, cleanupErr)
+	if err := l.runtime.Store.SetTmuxSocket(sess.ID, l.runtime.Driver.SocketPath()); err != nil {
+		return RelaunchResult{}, err
 	}
 	labelErr := l.setLabel(sess.ID, SessionLabel(sess.Group, sess.Name))
+	if err := l.runtime.Store.UpdateStatus(sess.ID, status.Starting); err != nil {
+		return RelaunchResult{}, err
+	}
+	sess.Status = status.Starting
+	sess.AgentLaunchedAt = launchedAt
 	started := sess
 	started.AgentSessionID = conversation
 	l.emitStart(started, reason)
+	announced, stopped = true, started
+	if err := l.runtime.Store.SetAcked(sess.ID, false); err != nil {
+		return RelaunchResult{}, err
+	}
+	sess.Acked, sess.Flagged = false, false
 	if injectPicker && sess.AgentSessionID == "" && tool.ResumePickerKeys != "" {
 		InjectPickerKeys(l.runtime.Driver, sess.ID, tool)
 	}

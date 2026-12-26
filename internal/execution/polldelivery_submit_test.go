@@ -130,7 +130,7 @@ func TestInboxSettlesASubmittedMessageWhileAnEndIsPending(t *testing.T) {
 
 func submittedMessage(t *testing.T, m *harness) (store.Session, store.InboxMessage) {
 	t.Helper()
-	m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+	reportThroughHooks(t, m, "claude")
 	sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude", Cwd: t.TempDir(), Status: status.Working, CreatedAt: time.Now()}
 	testenv.Must(t, m.store.CreateSession(sess))
 	sender := senderSession(t, m)
@@ -151,7 +151,7 @@ func TestEndWaitsForAnInflightClaimEvenWithoutAPane(t *testing.T) {
 	for _, step := range []string{"submit", "abandon"} {
 		t.Run(step, func(t *testing.T) {
 			m := buildModel(t)
-			m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+			reportThroughHooks(t, m, "claude")
 			sess := store.Session{ID: "worker01", Tool: "claude", Cwd: t.TempDir(), Status: status.Working}
 			testenv.Must(t, m.store.CreateSession(sess))
 			sender := senderSession(t, m)
@@ -232,8 +232,8 @@ func TestOldPollCannotUseARevivedAgentsTurn(t *testing.T) {
 			testenv.Must(t, m.store.RequestAfterTurn(sess.ID, store.AfterTurnKill, msg.SubmittedAt.Add(time.Second)))
 			listed, err := m.store.Get(sess.ID)
 			testenv.Must(t, err)
-			if written, _, _, err := m.store.UpdateStatusOnSocket(listed, status.Dead, ""); err != nil || !written {
-				t.Fatalf("record dead pane: written=%v err=%v", written, err)
+			if stored, _, _, err := m.store.UpdateStatusOnSocket(listed, status.Dead, ""); err != nil || stored != status.Dead {
+				t.Fatalf("record dead pane: stored=%q err=%v", stored, err)
 			}
 			release, err := m.store.LockSessionRun(sess.ID)
 			testenv.Must(t, err)
@@ -241,7 +241,8 @@ func TestOldPollCannotUseARevivedAgentsTurn(t *testing.T) {
 			testenv.Must(t, m.store.SetLastPrompt(sess.ID, "new task"))
 			if stage == "recorded" {
 				sess.AgentLaunchedAt = msg.SubmittedAt.Add(2 * time.Second)
-				testenv.Must(t, m.store.RecordRelaunch(sess, false))
+				testenv.Must(t, m.store.SetAgentLaunchedAt(sess.ID, sess.AgentLaunchedAt))
+				testenv.Must(t, m.store.UpdateStatus(sess.ID, status.Starting))
 				release()
 			} else {
 				defer release()
@@ -340,7 +341,7 @@ func TestInboxDeliversAMessageAFastSubmitHookPasses(t *testing.T) {
 func TestInboxDeliversAMessageWhoseSubmitTheHooksNeverReport(t *testing.T) {
 	testenv.SkipPOSIXShell(t)
 	m := buildModel(t)
-	m.poller.statusSources["claude-plain"] = hooks.StatusSourceClaude
+	reportThroughHooks(t, m, "claude-plain")
 	budget := automaticDeliveryTimeout
 	automaticDeliveryTimeout = 3 * time.Second
 	t.Cleanup(func() { automaticDeliveryTimeout = budget })
@@ -427,7 +428,7 @@ func TestASubmittedMessageSettlesOnATurnEventOrARestWithoutOne(t *testing.T) {
 // cleared, not by the time.
 func TestASubmitIsToldFromAnEarlierOneWrittenAtTheSameFileTime(t *testing.T) {
 	m := buildModel(t)
-	m.poller.statusSources["claude"] = hooks.StatusSourceClaude
+	reportThroughHooks(t, m, "claude")
 	sess := store.Session{ID: uuid.NewString()[:8], Name: "worker", Tool: "claude"}
 	tick := time.Now().Truncate(time.Second)
 	report := func(state string) {

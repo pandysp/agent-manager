@@ -95,6 +95,33 @@ func TestAcknowledgeTakesFinishedAndWaitingOnly(t *testing.T) {
 	}
 }
 
+// The user can set or clear the flag after a poll listed the row, so an idle
+// verdict follows the stored flag.
+func TestUpdateStatusOnSocketFollowsTheStoredFlag(t *testing.T) {
+	st := newTestStore(t)
+	st.CreateSession(sample("a", "g1"))
+	testenv.Must(t, st.UpdateStatus("a", "idle"))
+	testenv.Must(t, st.Flag("a"))
+	listed, err := st.Get("a")
+	testenv.Must(t, err)
+	for _, want := range []string{"waiting", "idle"} {
+		stored, _, _, err := st.UpdateStatusOnSocket(listed, "idle", "")
+		testenv.Must(t, err)
+		if got, err := st.Get("a"); err != nil || stored != want || got.Status != want {
+			t.Fatalf("stored %q, row %q (%v), want %q", stored, got.Status, err, want)
+		}
+		testenv.Must(t, st.Acknowledge("a"))
+	}
+
+	// A question reads waiting too, and still counts as a move to announce.
+	testenv.Must(t, st.Flag("a"))
+	_, changed, previous, err := st.UpdateStatusOnSocket(listed, "waiting", "")
+	testenv.Must(t, err)
+	if got, err := st.Get("a"); err != nil || !changed || previous != "idle" || got.Status != "waiting" || got.Flagged || got.Acked {
+		t.Fatalf("question: changed=%v from %q, row %+v (%v), want a move from idle that ends the flag", changed, previous, got, err)
+	}
+}
+
 func TestUpdateTool(t *testing.T) {
 	st := newTestStore(t)
 	sess := sample("a", "g1")
@@ -571,7 +598,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 	}
 
 	firstRestart := created.CreatedAt.Add(time.Minute)
-	if err := st.RecordRelaunch(Session{ID: "a", AgentSessionID: "second", AgentLaunchedAt: firstRestart}, true); err != nil {
+	if err := st.RestartAgent("a", "second", firstRestart); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err := st.Get("a")
@@ -586,7 +613,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 	// A tool that mints its own id restarts with no id to record; the
 	// conversation it just left is still the one to keep out of capture.
 	secondRestart := firstRestart.Add(time.Minute)
-	if err := st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: secondRestart}, true); err != nil {
+	if err := st.RestartAgent("a", "", secondRestart); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err = st.Get("a")
@@ -597,7 +624,7 @@ func TestRestartAgentRetiresTheConversationItReplaces(t *testing.T) {
 
 	// A restart that follows without a conversation to retire keeps the
 	// last real one rather than forgetting it.
-	if err := st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: secondRestart.Add(time.Minute)}, true); err != nil {
+	if err := st.RestartAgent("a", "", secondRestart.Add(time.Minute)); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	got, err = st.Get("a")
@@ -641,7 +668,7 @@ func TestBindAgentSessionIDOnlyBindsTheLaunchItAnswers(t *testing.T) {
 	// A restart clears the id and moves the launch on; an answer from the
 	// launch before it names the conversation the restart dropped.
 	restarted := created.CreatedAt.Add(time.Minute)
-	testenv.Must(t, st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: restarted}, true))
+	testenv.Must(t, st.RestartAgent("a", "", restarted))
 	bound, err = st.BindAgentSessionID("a", "stale", created.AgentLaunchedAt)
 	testenv.Must(t, err)
 	if bound {
@@ -1021,9 +1048,9 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 	sess := Session{ID: "sess-1", Name: "one", Tool: "claude", Cwd: "/tmp", Status: "working"}
 	testenv.Must(t, st.CreateSession(sess))
 
-	written, _, previous, err := st.UpdateStatusOnSocket(sess, "idle", mine)
+	stored, _, previous, err := st.UpdateStatusOnSocket(sess, "idle", mine)
 	testenv.Must(t, err)
-	if !written {
+	if stored != "idle" {
 		t.Fatal("an unclaimed row is the polling manager's to write")
 	}
 	if previous != "working" {
@@ -1031,9 +1058,9 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 	}
 
 	testenv.Must(t, st.SetTmuxSocket(sess.ID, theirs))
-	written, _, _, err = st.UpdateStatusOnSocket(sess, "dead", mine)
+	stored, _, _, err = st.UpdateStatusOnSocket(sess, "dead", mine)
 	testenv.Must(t, err)
-	if written {
+	if stored != "" {
 		t.Fatal("a row claimed by another server must keep its status")
 	}
 	got, err := st.Get(sess.ID)
@@ -1042,9 +1069,9 @@ func TestUpdateStatusOnSocketWritesOnlyWhatThisServerOwns(t *testing.T) {
 		t.Fatalf("status = %q, want the claim to have held it at idle", got.Status)
 	}
 
-	written, _, _, err = st.UpdateStatusOnSocket(sess, "dead", theirs)
+	stored, _, _, err = st.UpdateStatusOnSocket(sess, "dead", theirs)
 	testenv.Must(t, err)
-	if !written {
+	if stored != "dead" {
 		t.Fatal("the server holding the row writes it")
 	}
 }
@@ -1070,14 +1097,15 @@ func TestUpdateStatusOnSocketReportsWhichWriteMovedTheStatus(t *testing.T) {
 	lock, err := holder.db.Begin()
 	testenv.Must(t, err)
 	type result struct {
-		written, changed bool
-		err              error
+		stored  string
+		changed bool
+		err     error
 	}
 	results := make(chan result, len(managers))
 	for _, manager := range managers {
 		go func() {
-			written, changed, _, err := manager.UpdateStatusOnSocket(sess, "waiting", socket)
-			results <- result{written, changed, err}
+			stored, changed, _, err := manager.UpdateStatusOnSocket(sess, "waiting", socket)
+			results <- result{stored, changed, err}
 		}()
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -1089,7 +1117,7 @@ func TestUpdateStatusOnSocketReportsWhichWriteMovedTheStatus(t *testing.T) {
 		if got.err != nil {
 			t.Fatal(got.err)
 		}
-		if !got.written {
+		if got.stored != "waiting" {
 			t.Fatal("both managers own the row, so both writes must land")
 		}
 		if got.changed {
@@ -1214,7 +1242,7 @@ func TestReportAgentSessionIDFollowsTheLaunchInThePane(t *testing.T) {
 	}
 
 	restarted := revived.Add(time.Minute)
-	testenv.Must(t, st.RecordRelaunch(Session{ID: "a", AgentLaunchedAt: restarted}, true))
+	testenv.Must(t, st.RestartAgent("a", "", restarted))
 	if got := report("finalized", LaunchStamp(revived)); got != ReportStale {
 		t.Fatalf("a shutdown report after a restart: got %v, want stale", got)
 	}

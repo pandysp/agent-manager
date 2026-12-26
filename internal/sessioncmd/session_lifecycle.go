@@ -36,8 +36,8 @@ func (s *Sessions) Kill(sessionID, targetID string) (Session, error) {
 	// Some CLIs keep the conversation they are on only while they run,
 	// and no manager screen may be open to have followed it.
 	var followErr error
-	if tool, known := runtime.cfg.Tools[target.Tool]; known && runtime.driver.Exists(target.ID) {
-		target, followErr = FollowConversation(runtime.store, lifecycle.runtime.Hooks, &conversation.Reader{}, target, tool.SessionReport)
+	if tool, known := runtime.cfg.CLIs[target.Tool]; known && runtime.driver.Exists(target.ID) {
+		target, followErr = FollowConversation(runtime.store, lifecycle.runtime.Hooks, &conversation.Reader{}, target, tool)
 	}
 	killed, err := lifecycle.Kill(target)
 	if err != nil {
@@ -200,7 +200,7 @@ func (s *Sessions) changeAfterTurn(sessionID, action string) (AfterTurn, error) 
 	if err != nil {
 		return AfterTurn{}, err
 	}
-	if runtime.cfg.Tools[self.Tool].Shell {
+	if runtime.cfg.IsTool(self.Tool) {
 		return AfterTurn{}, errors.New("this session is a terminal, which has no turns to end")
 	}
 	now := time.Now()

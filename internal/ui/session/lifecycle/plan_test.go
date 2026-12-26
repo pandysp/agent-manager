@@ -4,19 +4,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/YoanWai/agent-manager/internal/sessioncmd"
 	"github.com/YoanWai/agent-manager/internal/store"
 )
-
-func TestBindRestartForgetsThePreviousLaunchInput(t *testing.T) {
-	rows := []store.Session{{ID: "target", PendingInputs: []string{"old prompt"}, PendingInputClaimed: true}}
-	BindRestart(rows, "target", "fresh", time.Now())
-	if len(rows[0].PendingInputs) != 0 || rows[0].PendingInputClaimed {
-		t.Fatal("restart kept the previous launch input in the loaded row")
-	}
-}
 
 func TestKillForgetsEveryRowWhoseWindowItEnded(t *testing.T) {
 	t.Parallel()
@@ -119,6 +110,22 @@ func TestAcknowledgeKeepsAnArchivedRowsPreservedStatus(t *testing.T) {
 	for _, st := range []string{"finished", "waiting"} {
 		if id, ok := Acknowledge(store.Session{ID: "a", Status: st}, true); !ok || id != "a" {
 			t.Fatalf("acknowledge %s = %q %v, want the row", st, id, ok)
+		}
+	}
+}
+
+func TestFlagTakesAnIdleAgentOnly(t *testing.T) {
+	t.Parallel()
+	idle := store.Session{ID: "a", Status: "idle"}
+	if id, ok := Flag(idle, false, true); !ok || id != "a" {
+		t.Fatalf("flag idle = %q %v, want the row", id, ok)
+	}
+	if _, ok := Flag(idle, true, true); ok {
+		t.Fatal("a shell has no turn to end a flag")
+	}
+	for _, sess := range []store.Session{{ID: "a", Status: "idle", Archived: true}, {ID: "a", Status: "dead"}, {ID: "a", Status: "working"}} {
+		if _, ok := Flag(sess, false, true); ok {
+			t.Fatalf("%+v should not be flagged", sess)
 		}
 	}
 }
