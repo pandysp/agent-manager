@@ -75,7 +75,7 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), automaticDeliveryTimeout)
 	defer cancel()
-	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, func() (bool, error) { return p.promptCarriesTypedText(sess) }); err != nil {
+	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, func() (string, error) { return p.composerDraft(sess) }); err != nil {
 		err = fmt.Errorf("send pending input to %s: %w", sess.Name, err)
 		// Once Enter went through, a failed read or a deadline is
 		// just as final for this input as an observed draft.
@@ -203,7 +203,7 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	defer cancel()
 	envelope := inboxEnvelope(msg, p.clis[sess.Tool].MCP != nil, p.senderIsShell(msg.SenderID))
 	sentAt := time.Now()
-	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, func() (bool, error) { return p.promptCarriesTypedText(sess) }); err != nil {
+	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, func() (string, error) { return p.composerDraft(sess) }); err != nil {
 		// A capture can fail after Enter, before any draft was observed.
 		// Even the paste command can time out after the pane took the text.
 		pasteTimedOut := sent.PasteMayHaveStarted() && errors.Is(err, context.DeadlineExceeded)
@@ -301,17 +301,23 @@ func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derive
 // left unsent is such a line too. The read is a capture of its own, which
 // carries the caret where the pane the poller read does not.
 func (p *Runner) promptCarriesTypedText(sess store.Session) (bool, error) {
+	draft, err := p.composerDraft(sess)
+	return draft != "", err
+}
+
+// composerDraft reads the session's composer afresh, "" when it is empty.
+func (p *Runner) composerDraft(sess store.Session) (string, error) {
 	pane, _, caretY, err := p.tmux.CaretFrame(sess.ID)
 	if err != nil {
 		if !p.tmux.Exists(sess.ID) {
 			// The session died between the poll and now. There is no line
 			// left to protect, and the send that follows is what reports it
 			// and records the drop its sender needs to see.
-			return false, nil
+			return "", nil
 		}
-		return false, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
+		return "", fmt.Errorf("read the composer in %s: %w", sess.Name, err)
 	}
-	return status.ComposerHoldsDraft(p.engine, sess.Tool, pane, caretY), nil
+	return status.ComposerDraft(p.engine, sess.Tool, pane, caretY), nil
 }
 
 // inboxEnvelope wraps the body so the receiving agent knows the text came
