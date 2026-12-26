@@ -27,22 +27,14 @@ func HasTextBeforeCaret(engine *Engine, tool, row string, caretX int) bool {
 // two calls allow, sits on rows the capture left blank. styled is the pane
 // as captured, escapes included.
 func ComposerHoldsDraft(engine *Engine, tool, styled string, caretY int) bool {
-	line, _, _ := ComposerDraftLine(engine, tool, styled, caretY)
-	return line != ""
-}
-
-// ComposerDraftLine returns one line of draft text and the marker that
-// identifies the composer, with its row index. The marker can be empty or include
-// a border. A wrapped draft can have other lines outside the capture.
-func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, marker string, markerRow int) {
 	tr, ok := engine.tools[tool]
 	if !ok {
-		return "", "", -1
+		return false
 	}
 	pane := composerPane{engine: engine, tool: tool, styled: styled, rows: strings.Split(engine.Plain(tool, styled), "\n")}
 	rows := pane.rows
 	if caretY < 0 {
-		return "", "", -1
+		return false
 	}
 	for caretY >= len(rows) {
 		rows = append(rows, "")
@@ -51,27 +43,14 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, m
 	// on a blank row with nothing but blank rows up to a marker row is
 	// under a line the tool took and has yet to answer.
 	parked, footer := blankRows(rows[caretY:]), false
-	var draft string
+	drafted := false
 	for y := caretY; y >= 0; y-- {
 		row := rows[y]
-		prefix, ok := engine.InputPrefix(tool, row)
-		// When a draft starts with a blank line, tmux can trim the
-		// separator after the marker. Only restore it above actual text.
-		if !ok && draft != "" && strings.TrimSpace(row) != "" {
-			prefix, ok = engine.InputPrefix(tool, row+" ")
-			ok = ok && prefix == row+" "
-		}
-		if ok {
+		if _, ok := engine.InputPrefix(tool, row); ok {
 			if parked && !footer {
-				return "", "", -1
+				return false
 			}
-			if draft == "" {
-				draft = pane.draftLine(y)
-			}
-			if draft == "" && y == caretY {
-				return pane.continuedDraft(y), prefix, y
-			}
-			return draft, prefix, y
+			return drafted || pane.holdsDraft(y) || (y == caretY && pane.continuesADraft(y))
 		}
 		if strings.TrimSpace(row) == "" {
 			continue
@@ -81,13 +60,11 @@ func ComposerDraftLine(engine *Engine, tool, styled string, caretY int) (line, m
 			continue
 		}
 		if engine.MatchesActivityCutoff(tool, row) || (tr.chromeLine != nil && tr.chromeLine.MatchString(strings.TrimRight(row, " \t"))) {
-			return "", "", -1
+			return false
 		}
-		if draft == "" {
-			draft = pane.draftLine(y)
-		}
+		drafted = drafted || pane.holdsDraft(y)
 	}
-	return "", "", -1
+	return false
 }
 
 // composerPane is one captured pane, read for its composer.
@@ -101,9 +78,9 @@ type composerPane struct {
 	pens *cellbuf.Buffer
 }
 
-// draftLine returns text on row y, past its prompt marker when it has one,
+// holdsDraft reports text on row y, past its prompt marker when it has one,
 // that is not the tool's hint.
-func (p *composerPane) draftLine(y int) string {
+func (p *composerPane) holdsDraft(y int) bool {
 	prefix, _ := p.engine.InputPrefix(p.tool, p.rows[y])
 	start := ansi.StringWidth(prefix)
 	row := strings.TrimRightFunc(p.rows[y], unicode.IsSpace)
@@ -114,30 +91,27 @@ func (p *composerPane) draftLine(y int) string {
 	line := []rune(row)
 	text := strings.TrimSpace(string(line[RuneAtColumn(line, start):]))
 	if text == "" {
-		return ""
+		return false
 	}
 	if placeholder := p.engine.tools[p.tool].placeholder; placeholder != nil && placeholder.MatchString(text) {
-		return ""
+		return false
 	}
-	if p.mutedBetween(y, start, ansi.StringWidth(row)) {
-		return ""
-	}
-	return text
+	return !p.mutedBetween(y, start, ansi.StringWidth(row))
 }
 
-// continuedDraft returns a draft that runs onto marker row y from the row
+// continuesADraft reports a draft that runs onto marker row y from the row
 // above, for a composer that draws its marker on every row: a blank last
 // line of that draft reads as an empty composer on its own. The row that
 // bounds the composer (pi's rule) is not draft text.
-func (p *composerPane) continuedDraft(y int) string {
+func (p *composerPane) continuesADraft(y int) bool {
 	if y == 0 {
-		return ""
+		return false
 	}
 	above := p.rows[y-1]
 	if _, ok := p.engine.InputPrefix(p.tool, above); !ok || p.engine.MatchesActivityCutoff(p.tool, above) {
-		return ""
+		return false
 	}
-	return p.draftLine(y - 1)
+	return p.holdsDraft(y - 1)
 }
 
 // mutedBetween reports whether every visible cell of row y from column

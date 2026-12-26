@@ -59,8 +59,8 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	if p.engine.TypingHold(sess.Tool, clean) != "" {
 		return false, nil
 	}
-	empty, err := p.composerDraft(sess)
-	if err != nil || empty.Line != "" {
+	typing, err := p.promptCarriesTypedText(sess)
+	if err != nil || typing {
 		return false, err
 	}
 	region, ready := p.engine.ActivityRegion(sess.Tool, clean)
@@ -76,7 +76,7 @@ func (p *Runner) maybeSendPendingInput(sess store.Session, pane string, agentAli
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), automaticDeliveryTimeout)
 	defer cancel()
-	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, p.draftCheck(sess, empty)); err != nil {
+	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, input, func() (bool, error) { return p.promptCarriesTypedText(sess) }); err != nil {
 		err = fmt.Errorf("send pending input to %s: %w", sess.Name, err)
 		// Once Enter went through, a failed read or a deadline is
 		// just as final for this input as an observed draft.
@@ -182,8 +182,8 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 		}
 		return false, fmt.Errorf("dropped an unconfirmed message to %s from %s to avoid delivering it twice", sess.Name, msg.SenderName)
 	}
-	empty, err := p.composerDraft(sess)
-	if err != nil || empty.Line != "" {
+	typing, err := p.promptCarriesTypedText(sess)
+	if err != nil || typing {
 		return false, err
 	}
 	before, reporting, err := p.submitBaseline(sess)
@@ -204,8 +204,7 @@ func (p *Runner) maybeDeliverInbox(sess store.Session, pane, derived string, age
 	defer cancel()
 	envelope := inboxEnvelope(msg, p.mcpStyles[sess.Tool], p.senderIsShell(msg.SenderID))
 	sentAt := time.Now()
-	sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, p.draftCheck(sess, empty))
-	if err != nil {
+	if sent, err := p.tmux.SubmitTextContext(ctx, sess.ID, envelope, func() (bool, error) { return p.promptCarriesTypedText(sess) }); err != nil {
 		// A capture can fail after Enter, before any draft was observed.
 		// Even the paste command can time out after the pane took the text.
 		pasteTimedOut := sent.PasteMayHaveStarted() && errors.Is(err, context.DeadlineExceeded)
@@ -303,67 +302,17 @@ func (p *Runner) settleSubmit(sess store.Session, msg store.InboxMessage, derive
 // left unsent is such a line too. The read is a capture of its own, which
 // carries the caret where the pane the poller read does not.
 func (p *Runner) promptCarriesTypedText(sess store.Session) (bool, error) {
-	draft, err := p.composerDraft(sess)
-	return draft.Line != "", err
-}
-
-// Keep the frame that showed the draft. A later read can already show a different one.
-func (p *Runner) composerDraft(sess store.Session) (tmux.Draft, error) {
-	pane, caretX, caretY, err := p.tmux.CaretFrame(sess.ID)
+	pane, _, caretY, err := p.tmux.CaretFrame(sess.ID)
 	if err != nil {
 		if !p.tmux.Exists(sess.ID) {
 			// The session died between the poll and now. There is no line
 			// left to protect, and the send that follows is what reports it
 			// and records the drop its sender needs to see.
-			return tmux.Draft{}, nil
+			return false, nil
 		}
-		return tmux.Draft{}, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
+		return false, fmt.Errorf("read the composer in %s: %w", sess.Name, err)
 	}
-	line, marker, row := status.ComposerDraftLine(p.engine, sess.Tool, pane, caretY)
-	d := tmux.Draft{Pane: ansi.Strip(pane), Line: line, Marker: marker}
-	if line == "" {
-		if marker != "" && !p.engine.ParksItsCaret(sess.Tool) {
-			d.Padding = composerPadding(d.Pane, marker, caretX, caretY)
-		}
-		d.Footer = d.EmptyFooter(row)
-	}
-	return d, nil
-}
-
-// Only the empty caret distinguishes a leading space from OpenCode's
-// gutter padding or the margin under a standalone prompt marker in Muse.
-func composerPadding(pane, marker string, x, y int) string {
-	rows := strings.Split(pane, "\n")
-	if y < 0 || y >= len(rows) {
-		return ""
-	}
-	row, below := rows[y], ""
-	switch {
-	case strings.TrimSpace(marker) == "┃" && strings.HasPrefix(row, marker):
-		row = strings.TrimPrefix(row, marker)
-		x -= ansi.StringWidth(marker)
-	case y > 0 && strings.TrimRight(rows[y-1], " ") == marker:
-		below = "\n"
-	default:
-		return ""
-	}
-	// A hint can start at the caret. Never count the hint as padding.
-	if x <= 0 || strings.Trim(row[:min(x, len(row))], " ") != "" {
-		return ""
-	}
-	return below + strings.Repeat(" ", x)
-}
-
-// draftCheck reads the composer afresh for the paste echo and submit checks.
-func (p *Runner) draftCheck(sess store.Session, empty tmux.Draft) func() (tmux.Draft, error) {
-	return func() (tmux.Draft, error) {
-		d, err := p.composerDraft(sess)
-		d.Footer = empty.Footer
-		if d.Marker == empty.Marker {
-			d.Padding = empty.Padding
-		}
-		return d, err
-	}
+	return status.ComposerHoldsDraft(p.engine, sess.Tool, pane, caretY), nil
 }
 
 // inboxEnvelope wraps the body so the receiving agent knows the text came
