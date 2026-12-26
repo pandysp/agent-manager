@@ -101,6 +101,7 @@ func TestInboxPressesEnterAgainOnlyOnItsOwnPaste(t *testing.T) {
 		{"status row changes", "rebase on main", "rebase on main", "13%", "", true},
 		{"next draft", "rebase on main", "rebase on main", "12%", "my new draft", false},
 		{"paste extended", "rebase on main", "rebase on main", "12%", "rebase on main and push", false},
+		{"row added below the caret", "rebase on main", "rebase on main", "12%", "rebase on main\r\n  and push", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := buildModel(t)
@@ -143,7 +144,7 @@ done
 				if !errors.Is(err, tmux.ErrUnsubmitted) || !strings.Contains(err.Error(), "draft changed") {
 					t.Fatalf("a send whose draft was replaced returned %v", err)
 				}
-				settledPane(t, m, sess.ID, after)
+				settledPane(t, m, sess.ID, strings.Split(after, "\r\n")...)
 			}
 			if state := messageStatus(t, m, sender, id); state.State != want {
 				t.Fatalf("receipt = %q, want %s", sessioncmd.FormatMessageState(state), want)

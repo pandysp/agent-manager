@@ -227,9 +227,11 @@ Nothing is remembered between reads, so the hold outlives the manager, and
 The driver presses Enter again only while the composer still shows the text
 the first Enter was pressed on (`status.ComposerDraft`), so a draft typed
 since then is never sent. It compares the composer's rows alone, whatever
-the CLI drew there and whatever the rows below it do. Two gaps stay open:
+the CLI drew there and whatever the rows below it do. Three gaps stay open:
 tmux has no compare-and-Enter, so a key typed after the last read can still
-change what is sent, and an identical draft reads as the paste.
+change what is sent, an identical draft reads as the paste, and an edit
+below the caret is missed past a blank row. Cursor and Command Code park the
+caret under their footer, so there it is any edit past a blank row.
 
 A message to a session whose hooks report its prompts is recorded
 submitted once they report the submit, since a submit hook can still turn

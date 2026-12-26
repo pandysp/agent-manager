@@ -204,7 +204,11 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 	var pasted string
 	var unread error
 	if drafted != nil {
-		pasted, unread = draftWithin(draftWait, drafted)
+		wait := draftWait
+		if deadline, ok := ctx.Deadline(); ok {
+			wait = min(wait, time.Until(deadline)/2)
+		}
+		pasted, unread = draftWithin(wait, drafted)
 	}
 	_, err = d.runContextStarted(ctx, func() { result.Phase = SendPhaseSubmitStarted }, "send-keys", "-t", target, "Enter")
 	if err != nil {
@@ -222,7 +226,7 @@ func (d *Driver) pasteAndEnterContext(ctx context.Context, id, text string, draf
 
 // draftWait bounds the read of the composer before the first Enter. Only a
 // retry depends on that read, so a stalled one must not hold the Enter back.
-const draftWait = 250 * time.Millisecond
+const draftWait = time.Second
 
 func draftWithin(wait time.Duration, drafted func() (string, error)) (string, error) {
 	type read struct {

@@ -34,12 +34,13 @@ func ComposerHoldsDraft(engine *Engine, tool, styled string, caretY int) bool {
 	return drafted
 }
 
-// ComposerDraft is the composer's rows from its top down to the caret while
-// it holds a draft, and "" while it holds none. Two equal reads show the
-// same draft, whatever the rows under the caret did in between. A line break
-// at the end is left out: gemini and hermes read an Enter right after a
-// paste as one. Under a caret parked below the footer, as cursor and
-// command-code park it, the draft ends at its first blank or chrome row.
+// ComposerDraft is the composer's rows while it holds a draft, and "" while
+// it holds none. They run from its top past the caret to the next blank or
+// chrome row, or to the caret for a tool without a chrome_line, so the
+// footer can change between two equal reads. cursor and command-code park
+// the caret below their footer, which leaves the first such row under the
+// marker as the end. A line break at the end is left out: gemini and hermes
+// read an Enter right after a paste as one.
 func ComposerDraft(engine *Engine, tool, styled string, caretY int) string {
 	pane := newComposerPane(engine, tool, styled)
 	top, drafted := pane.composer(caretY)
@@ -49,14 +50,17 @@ func ComposerDraft(engine *Engine, tool, styled string, caretY int) string {
 	for top > 0 && pane.runsOnFrom(top-1) {
 		top--
 	}
-	end := min(caretY+1, len(pane.rows))
-	if blankRows(pane.rows[min(caretY, end):]) {
-		chrome := engine.tools[tool].chromeLine
-		for y := top + 1; y < end; y++ {
-			if strings.TrimSpace(pane.rows[y]) == "" || (chrome != nil && chrome.MatchString(pane.rows[y])) {
-				end = y
-			}
+	end := min(caretY, len(pane.rows)-1) + 1
+	if blankRows(pane.rows[end-1:]) {
+		end = top + 1
+	}
+	chrome := engine.tools[tool].chromeLine
+	for chrome != nil && end < len(pane.rows) && pane.text(end) != "" {
+		// opencode draws its marker on every row, and as chrome.
+		if chrome.MatchString(pane.rows[end]) && !pane.runsOnFrom(end) {
+			break
 		}
+		end++
 	}
 	rows := slices.Clone(pane.rows[top:end])
 	for i := range rows {

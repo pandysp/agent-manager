@@ -260,7 +260,7 @@ func TestSubmitTextPressesTheFirstEnterWithoutADraftRead(t *testing.T) {
 			_, err := driver.SubmitTextContext(context.Background(), "x1", "hello world", func() (string, error) {
 				if reads.Add(1) == 2 {
 					if stalled {
-						time.Sleep(4 * draftWait)
+						time.Sleep(2 * draftWait)
 					}
 					return "", unreadable
 				}
