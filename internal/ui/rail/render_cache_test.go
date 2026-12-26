@@ -1,12 +1,14 @@
 package rail
 
 import (
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/YoanWai/agent-manager/internal/config"
+	"github.com/YoanWai/agent-manager/clis"
 	"github.com/YoanWai/agent-manager/internal/keybind"
 	"github.com/YoanWai/agent-manager/internal/ui/presentation"
 	"github.com/YoanWai/agent-manager/internal/ui/theme"
@@ -149,15 +151,15 @@ func TestRenderCacheMenuAndProfiles(t *testing.T) {
 }
 
 func TestRenderCacheEveryToolAndEquivalentReconcile(t *testing.T) {
-	cfg, err := config.Default()
+	cfg, err := clis.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(1700000000, 0)
-	for name, tool := range cfg.Tools {
+	for _, name := range append(slices.Sorted(maps.Keys(cfg.CLIs)), cfg.ToolNames()...) {
 		m, ctx := cacheFixture(1, now)
 		m.snapshot.Sessions[0].Tool = name
-		m.snapshot.Sessions[0].IsShell = tool.Shell
+		m.snapshot.Sessions[0].IsShell = cfg.IsTool(name)
 		m.rebuildRows()
 		var cache RenderCache
 		frame := assertCachedFrame(t, &cache, m, ctx, Frame{}, now)
@@ -257,7 +259,7 @@ func TestRenderCacheNamesEveryInputField(t *testing.T) {
 		{RenderContext{}, "GlyphMode AgentIcons Width Height TerminalWidth TerminalHeight BodyOriginY Theme ListKeys ComfortableRows MouseDisabled Focused EnterFocuses StartupPhase CursorMarker Rename Foot"},
 		{Snapshot{}, "Sessions Groups ArchivedGroups Hosts"},
 		{Host{}, "Name State Err Trouble Groups ArchivedGroups Sessions"},
-		{reorderState{}, "active lift key dragging moved offset drop autoscroll"},
+		{reorderState{}, "active lift key dragging moved offset connectionSwaps cancelling drop autoscroll"},
 		{rowMenu{}, "active held pressed key title items index anchorX anchorY atRow"},
 	} {
 		kind := reflect.TypeOf(known.value)
@@ -268,5 +270,32 @@ func TestRenderCacheNamesEveryInputField(t *testing.T) {
 		if got := strings.Join(names, " "); got != known.fields {
 			t.Fatalf("%s fields are now %q; decide whether RenderCache must compare the new one, then update this list", kind.Name(), got)
 		}
+	}
+}
+
+func TestConnectionOrderInvalidatesCachedFrame(t *testing.T) {
+	for _, mode := range []presentation.GlyphMode{presentation.GlyphModeBasic, presentation.GlyphModeAdvanced, presentation.GlyphModeNerd} {
+		t.Run(string(mode), func(t *testing.T) {
+			model := New(nil)
+			snapshot := threeConnections()
+			model.Reconcile(snapshot)
+			ctx := hostsContext(48, 30)
+			ctx.GlyphMode = mode
+			ctx.AgentIcons = map[string]string{"claude": "\uEB99"}
+			now := time.Unix(1700000000, 0)
+			var cache RenderCache
+			before := assertCachedFrame(t, &cache, model, ctx, Frame{}, now)
+			snapshot.Hosts[0], snapshot.Hosts[2] = snapshot.Hosts[2], snapshot.Hosts[0]
+			model.ApplyConnectionOrder(Mutation{Kind: SwapConnection, Host: "box", TargetHost: "gpu"}, snapshot.Hosts)
+			after := assertCachedFrame(t, &cache, model, ctx, before, now)
+			if reflect.DeepEqual(before, after) {
+				t.Fatal("saved connection order reused the old frame")
+			}
+			if got := hostNames(cache.model); !reflect.DeepEqual(got, []string{"lab", "gpu", "box"}) {
+				t.Fatalf("cached hosts = %v", got)
+			}
+			snapshot.Hosts[0].Name = "caller mutation"
+			assertCachedFrame(t, &cache, model, ctx, after, now)
+		})
 	}
 }
