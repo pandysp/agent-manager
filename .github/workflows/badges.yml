@@ -41,26 +41,26 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ ! -f docs/badges/clones.json ]; then
-            echo "no fresh clone count, leaving the badges branch as published"
-          fi
-          git fetch origin refs/heads/badges:refs/remotes/origin/badges
-          git checkout -B badges origin/badges
-          if [ -f docs/badges/clones.json ]; then
-            cp docs/badges/clones.json clones.json
-          fi
-          if [ -f docs/badges/contributors.png ]; then
-            cp docs/badges/contributors.png contributors.png
+          published=$(git ls-remote origin refs/heads/badges)
+          if [ -n "$published" ]; then
+            git fetch origin refs/heads/badges:refs/remotes/origin/badges
+            git checkout -B badges origin/badges
           else
-            echo "no fresh contributor image, leaving the badges branch as published"
+            git switch --orphan badges
           fi
-          if [ -z "$(git status --porcelain clones.json contributors.png)" ]; then
+          for asset in clones.json contributors.png; do
+            if [ -f "docs/badges/$asset" ]; then
+              cp "docs/badges/$asset" "$asset"
+              git add -- "$asset"
+            fi
+          done
+          if git diff --cached --quiet; then
+            if [ -z "$published" ]; then
+              echo "::error::no generated assets to start the badges branch"
+              exit 1
+            fi
             echo "generated assets unchanged"
             exit 0
-          fi
-          git add clones.json
-          if [ -f contributors.png ]; then
-            git add contributors.png
           fi
           git commit -m "chore(badges): refresh generated assets"
           git push origin badges
